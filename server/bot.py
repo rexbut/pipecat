@@ -21,6 +21,7 @@ Run the bot using::
 """
 
 import os
+import threading
 
 from dotenv import load_dotenv
 from loguru import logger
@@ -47,6 +48,53 @@ from mcp_config import McpServer, load_servers, load_tools
 from web_search import rechercher_sur_internet
 
 load_dotenv(override=True)
+
+TTS_PROVIDER = (os.getenv("TTS_PROVIDER") or "gemini").lower()
+PHONON = {
+    "model": os.getenv("PHONON_MODEL") or "hf://gradium/phonon-40m-fr",
+    "voice": os.getenv("PHONON_VOICE") or "Tiphaine",
+    "quant": os.getenv("PHONON_QUANT") or "q8",
+}
+
+if TTS_PROVIDER == "phonon":
+    # Load the model while the server starts, so the first conversation does not wait for it
+    def _preload_phonon():
+        try:
+            from phonon_tts import load_model
+
+            load_model(PHONON["model"], "fr", PHONON["quant"])
+        except Exception as e:
+            logger.error(f"Phonon preload failed ({e}): conversations will use Gemini TTS")
+
+    threading.Thread(target=_preload_phonon, daemon=True).start()
+
+
+def gemini_tts() -> GeminiTTSService:
+    """Gemini API text-to-speech (cloud, daily quota per model)."""
+    return GeminiTTSService(
+        api_key=os.getenv("GOOGLE_API_KEY"),
+        settings=GeminiTTSService.Settings(
+            voice=os.getenv("GEMINI_TTS_VOICE") or "Kore",
+            language=Language.FR,
+        ),
+    )
+
+
+def make_tts():
+    """Text-to-speech chosen by TTS_PROVIDER: phonon (local) or gemini (default).
+
+    Phonon falls back to Gemini when its model cannot be loaded (not downloaded, no ptts).
+    """
+    if TTS_PROVIDER == "phonon":
+        try:
+            from phonon_tts import PhononTTSService
+
+            return PhononTTSService(
+                model=PHONON["model"], voice=PHONON["voice"], quant=PHONON["quant"]
+            )
+        except Exception as e:
+            logger.error(f"Phonon TTS unavailable ({e}): using Gemini TTS")
+    return gemini_tts()
 
 
 def home_location_instruction() -> str:
@@ -100,14 +148,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
         settings=GeminiSTTService.Settings(languages=[Language.FR]),
     )
 
-    # Text-to-Speech service (Gemini API backend, selected by passing api_key)
-    tts = GeminiTTSService(
-        api_key=os.getenv("GOOGLE_API_KEY"),
-        settings=GeminiTTSService.Settings(
-            voice=os.getenv("GEMINI_TTS_VOICE") or "Kore",
-            language=Language.FR,
-        ),
-    )
+    tts = make_tts()
 
     # Tools: web search plus every MCP server of mcp_servers.yaml (read at each session,
     # so a config change applies to the next conversation)
