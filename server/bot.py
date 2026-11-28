@@ -56,17 +56,54 @@ PHONON = {
     "quant": os.getenv("PHONON_QUANT") or "q8",
 }
 
-if TTS_PROVIDER == "phonon":
-    # Load the model while the server starts, so the first conversation does not wait for it
-    def _preload_phonon():
+STT_PROVIDER = (os.getenv("STT_PROVIDER") or "gemini").lower()
+PARAKEET = {
+    "model": os.getenv("PARAKEET_MODEL") or "nemo-parakeet-tdt-0.6b-v3",
+    "quantization": os.getenv("PARAKEET_QUANTIZATION") or "int8",
+}
+
+
+def _preload_local_models():
+    """Load the local models while the server starts, so the first conversation does not wait."""
+    if TTS_PROVIDER == "phonon":
         try:
             from phonon_tts import load_model
 
             load_model(PHONON["model"], "fr", PHONON["quant"])
         except Exception as e:
             logger.error(f"Phonon preload failed ({e}): conversations will use Gemini TTS")
+    if STT_PROVIDER == "parakeet":
+        try:
+            from parakeet_stt import load_model
 
-    threading.Thread(target=_preload_phonon, daemon=True).start()
+            load_model(PARAKEET["model"], PARAKEET["quantization"])
+        except Exception as e:
+            logger.error(f"Parakeet preload failed ({e}): conversations will use Gemini STT")
+
+
+if TTS_PROVIDER == "phonon" or STT_PROVIDER == "parakeet":
+    threading.Thread(target=_preload_local_models, daemon=True).start()
+
+
+def make_stt():
+    """Speech-to-text chosen by STT_PROVIDER: parakeet (local) or gemini (default).
+
+    Parakeet falls back to Gemini when its model cannot be loaded (not downloaded, no onnx-asr).
+    """
+    if STT_PROVIDER == "parakeet":
+        try:
+            from parakeet_stt import ParakeetSTTService
+
+            return ParakeetSTTService(
+                model=PARAKEET["model"], quantization=PARAKEET["quantization"]
+            )
+        except Exception as e:
+            logger.error(f"Parakeet STT unavailable ({e}): using Gemini STT")
+    # Gemini Live transcription, French hint
+    return GeminiSTTService(
+        api_key=os.getenv("GOOGLE_API_KEY"),
+        settings=GeminiSTTService.Settings(languages=[Language.FR]),
+    )
 
 
 def gemini_tts() -> GeminiTTSService:
@@ -142,11 +179,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
     """
     logger.info("Starting bot")
 
-    # Speech-to-Text service (Gemini Live transcription, French hint)
-    stt = GeminiSTTService(
-        api_key=os.getenv("GOOGLE_API_KEY"),
-        settings=GeminiSTTService.Settings(languages=[Language.FR]),
-    )
+    stt = make_stt()
 
     tts = make_tts()
 

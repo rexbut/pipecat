@@ -6,6 +6,7 @@ description = "Voice AI bot built with Pipecat"
 requires-python = ">=3.11,<3.15"
 dependencies = [
     "google-genai>=2.9.0",
+    "onnx-asr[hub]>=0.12,<1",
     "pipecat-ai[anthropic,cartesia,deepgram,google,mcp,openai,runner,silero,webrtc]>=1.12.0",
     "pipecatcloud",
     "ptts>=0.8,<1",
