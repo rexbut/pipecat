@@ -1,0 +1,40 @@
+# MCP servers of the bot. The format is described at the top of mcp_config.py.
+# ${VAR} and ${VAR:-default} come from the environment (.env locally); a server whose
+# variables are missing is skipped. Add a server here, no code change needed.
+
+servers:
+  # Home Assistant, "Model Context Protocol Server" integration (Assist API: only the
+  # entities exposed to Assist)
+  home-assistant:
+    transport: http
+    url: ${HA_MCP_URL}
+    headers:
+      Authorization: Bearer ${HA_TOKEN}
+    instructions: >-
+      Tu peux piloter la maison avec les outils Home Assistant : utilise-les pour toute
+      demande sur les appareils, puis confirme en quelques mots ce que tu as fait.
+
+  # Official MCP memory server: knowledge graph in a JSONL file (needs Node >= 24).
+  # Its path must be absolute: a relative one is read from the server's install folder.
+  memory:
+    transport: stdio
+    command: ${MEMORY_MCP_COMMAND:-npx -y @modelcontextprotocol/server-memory}
+    env:
+      MEMORY_FILE_PATH: &memory_file ${MEMORY_FILE_PATH:-${BOT_DIR}/memory/memory.jsonl}
+    create_parent_dirs:
+      - *memory_file
+    instructions: >-
+      Tu as une mémoire durable sous forme de graphe : quand on te demande de retenir
+      quelque chose, ou qu'on te confie une information personnelle utile pour plus tard
+      (préférences, habitudes, proches), enregistre-la. Quand une question porte sur
+      l'utilisateur, ses proches ou ses préférences, cherche d'abord dans ta mémoire.
+
+  # Example of a public HTTP server (no key needed), off by default
+  microsoft-learn:
+    enabled: false
+    transport: http
+    url: https://learn.microsoft.com/api/mcp
+    timeout: 5
+    instructions: >-
+      Pour les questions techniques sur les produits Microsoft, cherche dans la
+      documentation Microsoft Learn.

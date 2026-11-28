@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.venv
+memory/
+__pycache__/
+*.pyc
+.ruff_cache/
+.pytest_cache/
+Dockerfile
+.dockerignore
+pcc-deploy.toml
