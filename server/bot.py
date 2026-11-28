@@ -41,7 +41,6 @@ from pipecat.services.google.gemini_live.stt import GeminiSTTService
 from pipecat.services.google.tts import GeminiTTSService
 from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import BaseTransport, TransportParams
-from pipecat.transports.daily.transport import DailyParams
 from pipecat.workers.runner import WorkerRunner
 
 from mcp_config import McpServer, load_servers, load_tools
@@ -184,11 +183,9 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
 async def bot(runner_args: RunnerArguments):
     """Main bot entry point."""
 
+    # SmallWebRTC only: it serves the browser, Android and ESP32 clients. (Daily was dropped:
+    # its arm64 binary needs a newer libgcc than Debian 12 ships.)
     transport_params = {
-        "daily": lambda: DailyParams(
-            audio_in_enabled=True,
-            audio_out_enabled=True,
-        ),
         "webrtc": lambda: TransportParams(
             audio_in_enabled=True,
             audio_out_enabled=True,

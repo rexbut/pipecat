@@ -5,7 +5,7 @@ A Pipecat AI voice agent built with a cascade pipeline (STT → LLM → TTS).
 ## Configuration
 
 - **Bot Type**: Web
-- **Transport(s)**: SmallWebRTC, Daily (WebRTC)
+- **Transport**: SmallWebRTC (browser, Android and ESP32 clients)
 - **Pipeline**: Cascade
   - **STT**: Gemini (Live transcription)
   - **LLM**: Anthropic Claude (Haiku)
