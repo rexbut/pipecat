@@ -38,12 +38,12 @@ from pipecat.processors.aggregators.llm_response_universal import (
 from pipecat.runner.types import RunnerArguments
 from pipecat.runner.utils import create_transport
 from pipecat.services.anthropic.llm import AnthropicLLMService
-from pipecat.services.google.gemini_live.stt import GeminiSTTService
 from pipecat.services.google.tts import GeminiTTSService
 from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import BaseTransport, TransportParams
 from pipecat.workers.runner import WorkerRunner
 
+from gemini_stt import LocalVADGeminiSTTService
 from mcp_config import McpServer, load_servers, load_tools
 from web_search import rechercher_sur_internet
 
@@ -99,10 +99,10 @@ def make_stt():
             )
         except Exception as e:
             logger.error(f"Parakeet STT unavailable ({e}): using Gemini STT")
-    # Gemini Live transcription, French hint
-    return GeminiSTTService(
+    # Gemini Live transcription with a French hint, fed only the utterances the local VAD hears
+    return LocalVADGeminiSTTService(
         api_key=os.getenv("GOOGLE_API_KEY"),
-        settings=GeminiSTTService.Settings(languages=[Language.FR]),
+        settings=LocalVADGeminiSTTService.Settings(languages=[Language.FR]),
     )
 
 

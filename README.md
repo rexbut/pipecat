@@ -7,7 +7,7 @@ A Pipecat AI voice agent built with a cascade pipeline (STT → LLM → TTS).
 - **Bot Type**: Web
 - **Transport**: SmallWebRTC (browser, Android and ESP32 clients)
 - **Pipeline**: Cascade
-  - **STT**: Gemini (Live transcription)
+  - **STT**: Gemini 3.5 Transcribe Live, fed only the speech detected by the local VAD (or Parakeet, local)
   - **LLM**: Anthropic Claude (Haiku)
   - **TTS**: Gemini TTS
 
