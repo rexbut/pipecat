@@ -1,9 +1,11 @@
-"""Reminders and alarms, rung on the EverHome satellites.
+"""Reminders, alarms and scheduled actions, on the EverHome satellites.
 
 The bot sets them with tools. They are kept in a JSON file (on the data volume in
 production), so they survive restarts. A scheduler in the server process checks them
 every few seconds; when one is due, every connected satellite plays a ringtone (alarm)
-or a chime (reminder) and the bot says the message. A reminder that falls due while no
+or a chime (reminder) and the bot says the message. A reminder with an ``action`` is
+a scheduled task instead: one satellite session has the bot carry it out with its
+tools (Home Assistant...) and say what it did. A reminder that falls due while no
 satellite is connected rings when one reconnects, up to ``LATE_LIMIT`` late.
 """
 
@@ -68,6 +70,7 @@ class Reminder:
     due: str  # ISO 8601, local time with offset
     message: str
     alarm: bool
+    action: str | None = None  # instruction for the bot to carry out, for a scheduled task
 
     @property
     def due_at(self) -> datetime:
@@ -98,9 +101,9 @@ class ReminderStore:
         """The reminders still to ring, soonest first."""
         return sorted(self._items, key=lambda r: r.due_at)
 
-    def add(self, when: datetime, message: str, alarm: bool) -> Reminder:
+    def add(self, when: datetime, message: str, alarm: bool, action: str | None = None) -> Reminder:
         """Add a reminder."""
-        reminder = Reminder(uuid.uuid4().hex[:6], when.isoformat(), message, alarm)
+        reminder = Reminder(uuid.uuid4().hex[:6], when.isoformat(), message, alarm, action)
         self._items.append(reminder)
         self._save()
         return reminder
@@ -156,7 +159,9 @@ async def _run_scheduler():
                 logger.warning(f"Reminder {reminder.id} dropped, too late: {reminder.message!r}")
                 continue
             logger.info(f"Reminder {reminder.id} rings: {reminder.message!r}")
-            for deliver in list(_satellites):
+            # A task is carried out once, by one satellite session; a reminder rings on all
+            targets = list(_satellites)[:1] if reminder.action else list(_satellites)
+            for deliver in targets:
                 try:
                     await deliver(reminder)
                 except Exception as e:
@@ -216,8 +221,13 @@ async def programmer_rappel(
     date: str | None = None,
     dans_minutes: int | None = None,
     reveil: bool = False,
+    action: str | None = None,
 ):
-    """Programme un rappel ou un réveil, qui sonnera sur les satellites de la maison.
+    """Programme un rappel, un réveil ou une tâche à faire à une heure précise.
+
+    Un rappel ou un réveil sonne sur les satellites de la maison. Une tâche (avec
+    ``action``) est exécutée par toi à l'heure dite, avec tes outils, par exemple
+    ouvrir les volets ou allumer une lumière.
 
     Args:
         message: Ce qu'il faudra dire à ce moment-là, court, par exemple
@@ -228,18 +238,23 @@ async def programmer_rappel(
         dans_minutes: Délai en minutes, à la place de l'heure, par exemple 10 pour
             « dans dix minutes ».
         reveil: True pour un réveil qui sonne longuement, False pour un rappel.
+        action: Pour une tâche : l'instruction complète à exécuter à l'heure dite, par
+            exemple "ouvre les volets du bureau". Sans action, c'est un simple rappel.
     """
     try:
         when = _resolve(heure, date, dans_minutes)
     except ValueError as e:
         await params.result_callback({"erreur": str(e)})
         return
-    reminder = store.add(when, message, reveil)
-    logger.info(f"Reminder {reminder.id} set for {reminder.due}: {message!r} (alarm={reveil})")
+    reminder = store.add(when, message, reveil, action)
+    logger.info(
+        f"Reminder {reminder.id} set for {reminder.due}: {message!r} "
+        f"(alarm={reveil}, action={action!r})"
+    )
     await params.result_callback(
         {
             "programme": spoken_time(when),
-            "type": "réveil" if reveil else "rappel",
+            "type": _kind(reminder),
             "id": reminder.id,
         }
     )
@@ -254,7 +269,8 @@ async def lister_rappels(params: FunctionCallParams):
                     "id": r.id,
                     "quand": spoken_time(r.due_at),
                     "message": r.message,
-                    "type": "réveil" if r.alarm else "rappel",
+                    "type": _kind(r),
+                    **({"action": r.action} if r.action else {}),
                 }
                 for r in store.all()
             ]
@@ -277,11 +293,25 @@ async def annuler_rappel(params: FunctionCallParams, id: str):
     )
 
 
+def _kind(reminder: Reminder) -> str:
+    return "tâche" if reminder.action else "réveil" if reminder.alarm else "rappel"
+
+
+def task_instruction(reminder: Reminder) -> str:
+    """What the bot is told when a scheduled task falls due."""
+    return (
+        f"C'est l'heure de la tâche programmée ({spoken_time(reminder.due_at)}) : "
+        f"{reminder.action}. Fais-la maintenant avec tes outils, puis dis en une phrase "
+        "très courte ce que tu as fait, ou ce qui n'a pas marché."
+    )
+
+
 REMINDER_TOOLS = [programmer_rappel, lister_rappels, annuler_rappel]
 
 REMINDER_INSTRUCTION = (
-    " Tu peux programmer des réveils et des rappels à une heure précise ou dans un délai, "
+    " Tu peux programmer des réveils, des rappels et des tâches (une action à faire à "
+    "une heure précise, comme ouvrir les volets à 8 h) à une heure ou dans un délai, "
     "les lister et les annuler, avec les outils programmer_rappel, lister_rappels et "
-    "annuler_rappel ; ils sonnent sur les satellites. Confirme le jour et l'heure "
-    "programmés en une phrase courte."
+    "annuler_rappel ; réveils et rappels sonnent sur les satellites. Confirme le jour "
+    "et l'heure programmés en une phrase courte."
 )

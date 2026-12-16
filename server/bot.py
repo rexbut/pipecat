@@ -57,6 +57,7 @@ from reminders import (
     register_satellite,
     ringtone,
     spoken_message,
+    task_instruction,
 )
 from satellite_serializer import SatelliteFrameSerializer
 from satellite_tools import (
@@ -274,6 +275,11 @@ async def run_bot(
     if satellite:
 
         async def ring(reminder):
+            if reminder.action:
+                # A scheduled task: the bot carries it out with its tools, then says so
+                context.add_message({"role": "developer", "content": task_instruction(reminder)})
+                await worker.queue_frames([LLMRunFrame()])
+                return
             # "ring" first: while it rings, a touch key on the satellite stops it
             await worker.queue_frames(
                 [
