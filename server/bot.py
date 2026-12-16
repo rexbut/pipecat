@@ -61,10 +61,10 @@ from reminders import (
 )
 from satellite_serializer import SatelliteFrameSerializer
 from satellite_tools import (
-    SATELLITE_INSTRUCTION,
+    SATELLITE_TOOLS,
     SatelliteControl,
     SatelliteEvents,
-    regler_volume,
+    satellite_instruction,
 )
 from web_search import rechercher_sur_internet
 
@@ -182,13 +182,13 @@ BASE_INSTRUCTION = (
 )
 
 
-def system_instruction(servers: list[McpServer], satellite: bool = False) -> str:
-    """Base rules, then how to use each MCP server that answered, then the location."""
+def system_instruction(servers: list[McpServer], satellite_id: str | None = None) -> str:
+    """Base rules, each MCP server's guidance, the location, then the satellite's own memory."""
     parts = [BASE_INSTRUCTION, *(server.instructions for server in servers if server.instructions)]
     return (
         " ".join(parts)
         + home_location_instruction()
-        + (SATELLITE_INSTRUCTION + REMINDER_INSTRUCTION if satellite else "")
+        + (satellite_instruction(satellite_id) + REMINDER_INSTRUCTION if satellite_id else "")
     )
 
 
@@ -197,6 +197,7 @@ async def run_bot(
     runner_args: RunnerArguments,
     *,
     satellite: SatelliteFrameSerializer | None = None,
+    satellite_id: str = "satellite",
 ) -> None:
     """Run the voice bot for this session.
 
@@ -208,7 +209,8 @@ async def run_bot(
             standard web/telephony pipelines don't need it.
         satellite: The serializer of an EverHome satellite's connection, for a satellite
             session: it stays connected and silent most of the time, so the session has
-            no idle timeout, and the bot gets the satellite's tools (volume).
+            no idle timeout, and the bot gets the satellite's tools (volume, its room...).
+        satellite_id: The satellite's id (``?id=`` of its connection), key of its memory.
     """
     logger.info("Starting bot")
 
@@ -219,7 +221,7 @@ async def run_bot(
     # Tools: web search plus every MCP server of mcp_servers.yaml (read at each session,
     # so a config change applies to the next conversation)
     mcp_tools, mcp_servers = await load_tools(load_servers())
-    satellite_tools = [regler_volume, *REMINDER_TOOLS] if satellite else []
+    satellite_tools = [*SATELLITE_TOOLS, *REMINDER_TOOLS] if satellite else []
     tools = ToolsSchema(standard_tools=[rechercher_sur_internet, *satellite_tools, *mcp_tools])
     logger.info(f"{len(tools.standard_tools)} tools available")
 
@@ -229,7 +231,9 @@ async def run_bot(
         settings=AnthropicLLMService.Settings(
             model=os.getenv("ANTHROPIC_MODEL") or "claude-haiku-5-5",
             max_tokens=512,
-            system_instruction=system_instruction(mcp_servers, satellite=bool(satellite)),
+            system_instruction=system_instruction(
+                mcp_servers, satellite_id=satellite_id if satellite else None
+            ),
         ),
     )
 
@@ -264,7 +268,9 @@ async def run_bot(
         ),
         observers=[],
         idle_timeout_secs=None if satellite else IDLE_TIMEOUT_SECS,
-        app_resources=SatelliteControl(satellite, send_to_satellite) if satellite else None,
+        app_resources=(
+            SatelliteControl(satellite, send_to_satellite, satellite_id) if satellite else None
+        ),
     )
 
     runner = WorkerRunner(handle_sigint=runner_args.handle_sigint)
@@ -342,7 +348,16 @@ async def bot(runner_args: RunnerArguments):
     transport = await create_transport(runner_args, transport_params)
 
     is_satellite = getattr(runner_args, "transport_type", None) == "websocket"
-    await run_bot(transport, runner_args, satellite=serializer if is_satellite else None)
+    satellite_id = "satellite"
+    if is_satellite:
+        satellite_id = runner_args.websocket.query_params.get("id") or "satellite"
+        logger.info(f"Satellite {satellite_id} connected")
+    await run_bot(
+        transport,
+        runner_args,
+        satellite=serializer if is_satellite else None,
+        satellite_id=satellite_id,
+    )
 
 
 if __name__ == "__main__":

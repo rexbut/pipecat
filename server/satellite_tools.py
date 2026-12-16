@@ -2,9 +2,16 @@
 
 The satellite reports its volume (0 to 10) to the serializer; the bot changes it with
 the ``regler_volume`` tool, which sends ``{"satellite": "volume", "niveau": N}``.
+
+Each satellite also has a memory of its own, kept per satellite id (sent as ``?id=`` when
+it connects) in ``satellites.json`` on the data volume: the room it stands in and notes
+about it. The bot sets them with ``definir_piece`` and ``noter_sur_ce_satellite``.
 """
 
+import json
+import os
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 from loguru import logger
 from pipecat.frames.frames import Frame, InputTransportMessageFrame
@@ -14,6 +21,66 @@ from pipecat.services.llm_service import FunctionCallParams
 from satellite_serializer import SatelliteFrameSerializer
 
 VOLUME_MAX = 10
+
+
+def _default_profiles_file() -> Path:
+    data = Path("/data")
+    if data.is_dir() and os.access(data, os.W_OK):
+        return data / "satellites.json"
+    return Path(__file__).parent / "memory" / "satellites.json"
+
+
+PROFILES_FILE = Path(os.getenv("SATELLITES_FILE") or _default_profiles_file())
+
+
+def load_profiles() -> dict:
+    """Every satellite's memory, by id: {"piece": str | None, "notes": [str]}."""
+    if PROFILES_FILE.exists():
+        try:
+            return json.loads(PROFILES_FILE.read_text("utf-8"))
+        except ValueError as e:
+            logger.error(f"Satellites file {PROFILES_FILE} unreadable ({e}): starting empty")
+    return {}
+
+
+def save_profiles(profiles: dict):
+    """Write every satellite's memory, atomically."""
+    PROFILES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = PROFILES_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(profiles, ensure_ascii=False, indent=1), "utf-8")
+    tmp.replace(PROFILES_FILE)
+
+
+def profile_of(satellite_id: str) -> dict:
+    """The memory of one satellite, empty if it has none yet."""
+    profile = load_profiles().get(satellite_id) or {}
+    return {"piece": profile.get("piece"), "notes": list(profile.get("notes") or [])}
+
+
+def satellite_instruction(satellite_id: str) -> str:
+    """What the bot knows about the satellite it speaks through, for its system prompt."""
+    profile = profile_of(satellite_id)
+    text = SATELLITE_INSTRUCTION
+    if profile["piece"]:
+        text += (
+            f" Ce satellite est dans la pièce « {profile['piece']} » : quand on te demande "
+            "une action sans préciser la pièce (lumière, volets, chauffage...), c'est celle-là."
+            " Si on te dit qu'il a changé de pièce, utilise definir_piece."
+        )
+    else:
+        text += (
+            " On ne t'a pas encore dit dans quelle pièce est ce satellite : si on te le dit, "
+            "enregistre-le avec definir_piece."
+        )
+    if profile["notes"]:
+        listed = " ; ".join(f"{i}. {n}" for i, n in enumerate(profile["notes"], 1))
+        text += f" Notes sur ce satellite : {listed}."
+    text += (
+        " Ce qu'on te demande de retenir sur ce satellite précisément (sa place, comment "
+        "se comporter ici), garde-le avec noter_sur_ce_satellite, pas dans la mémoire globale."
+    )
+    return text
+
 
 SATELLITE_INSTRUCTION = (
     " Tu parles en ce moment à travers un satellite EverHome : une petite enceinte de la "
@@ -51,15 +118,27 @@ class SatelliteControl:
         self,
         serializer: SatelliteFrameSerializer,
         send: Callable[[dict], Awaitable[None]],
+        satellite_id: str = "satellite",
     ):
         """Keep the session's serializer (last reported volume) and a way to message the satellite.
 
         Args:
             serializer: The serializer of the satellite's connection.
             send: Coroutine that sends a JSON message to the satellite.
+            satellite_id: The satellite's id, the key of its memory.
         """
         self._serializer = serializer
         self._send = send
+        self.satellite_id = satellite_id
+
+    def update_profile(self, change: Callable[[dict], None]) -> dict:
+        """Apply ``change`` to this satellite's memory and save it; returns the new memory."""
+        profiles = load_profiles()
+        profile = profile_of(self.satellite_id)
+        change(profile)
+        profiles[self.satellite_id] = profile
+        save_profiles(profiles)
+        return profile
 
     @property
     def volume(self) -> int | None:
@@ -97,3 +176,43 @@ async def regler_volume(
     await params.result_callback(
         {"ancien_volume": current, "nouveau_volume": target, "maximum": VOLUME_MAX}
     )
+
+
+async def definir_piece(params: FunctionCallParams, piece: str):
+    """Enregistre la pièce où se trouve le satellite par lequel tu parles.
+
+    Args:
+        piece: Le nom de la pièce, tel que la maison le connaît, par exemple "bureau".
+    """
+    control: SatelliteControl = params.app_resources
+    control.update_profile(lambda p: p.update(piece=piece.strip()))
+    logger.info(f"Satellite {control.satellite_id}: room set to {piece!r}")
+    await params.result_callback({"piece": piece.strip(), "satellite": control.satellite_id})
+
+
+async def noter_sur_ce_satellite(
+    params: FunctionCallParams, note: str | None = None, oublier: int | None = None
+):
+    """Ajoute ou oublie une note propre au satellite par lequel tu parles.
+
+    Pour ce qui ne concerne que ce satellite, par exemple « tu es sur la table de nuit » ou
+    « parle doucement le soir ». Le reste va dans la mémoire globale.
+
+    Args:
+        note: La note à retenir, courte.
+        oublier: Le numéro de la note à oublier, tel qu'affiché dans tes instructions.
+    """
+    control: SatelliteControl = params.app_resources
+
+    def change(profile: dict):
+        if oublier is not None and 1 <= oublier <= len(profile["notes"]):
+            profile["notes"].pop(oublier - 1)
+        if note:
+            profile["notes"].append(note.strip())
+
+    profile = control.update_profile(change)
+    logger.info(f"Satellite {control.satellite_id}: notes now {profile['notes']}")
+    await params.result_callback({"notes": profile["notes"]})
+
+
+SATELLITE_TOOLS = [regler_volume, definir_piece, noter_sur_ce_satellite]
