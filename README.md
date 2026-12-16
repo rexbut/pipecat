@@ -64,6 +64,11 @@ pipecat-quickstart/
 ## Tools
 
 - **Web search** (`web_search.py`, Anthropic server-side `web_search` tool): news, weather, facts to check
+- **Satellite volume** (`satellite_tools.py`, satellite sessions only): the bot knows it speaks
+  through an EverHome satellite and reads or sets its speaker volume (0 to 10)
+- **Reminders and alarms** (`reminders.py`, satellite sessions only): set, list and cancel them
+  at a time or after a delay; kept in `/data/reminders.json` (`REMINDERS_FILE`), they ring on
+  every connected satellite (chime or ringtone, then the message spoken)
 - **MCP servers**, declared in `server/mcp_servers.yaml` (format at the top of `server/mcp_config.py`),
   read at the start of each conversation:
   - **Home Assistant** (`HA_MCP_URL` + `HA_TOKEN`): device control through the Assist API

@@ -37,7 +37,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-project
 
 COPY bot.py web_search.py mcp_config.py mcp_servers.yaml phonon_tts.py parakeet_stt.py gemini_stt.py \
-     satellite_serializer.py ./
+     satellite_serializer.py satellite_tools.py reminders.py ./
 
 # Unprivileged user; the memory volume is mounted on /data
 RUN useradd --create-home --uid 1000 --user-group pipecat \

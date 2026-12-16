@@ -27,7 +27,12 @@ from dotenv import load_dotenv
 from loguru import logger
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.frames.frames import LLMRunFrame
+from pipecat.frames.frames import (
+    LLMRunFrame,
+    OutputAudioRawFrame,
+    OutputTransportMessageUrgentFrame,
+    TTSSpeakFrame,
+)
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import IDLE_TIMEOUT_SECS, PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -46,7 +51,20 @@ from pipecat.workers.runner import WorkerRunner
 
 from gemini_stt import LocalVADGeminiSTTService
 from mcp_config import McpServer, load_servers, load_tools
+from reminders import (
+    REMINDER_INSTRUCTION,
+    REMINDER_TOOLS,
+    register_satellite,
+    ringtone,
+    spoken_message,
+)
 from satellite_serializer import SatelliteFrameSerializer
+from satellite_tools import (
+    SATELLITE_INSTRUCTION,
+    SatelliteControl,
+    SatelliteEvents,
+    regler_volume,
+)
 from web_search import rechercher_sur_internet
 
 load_dotenv(override=True)
@@ -163,14 +181,21 @@ BASE_INSTRUCTION = (
 )
 
 
-def system_instruction(servers: list[McpServer]) -> str:
+def system_instruction(servers: list[McpServer], satellite: bool = False) -> str:
     """Base rules, then how to use each MCP server that answered, then the location."""
     parts = [BASE_INSTRUCTION, *(server.instructions for server in servers if server.instructions)]
-    return " ".join(parts) + home_location_instruction()
+    return (
+        " ".join(parts)
+        + home_location_instruction()
+        + (SATELLITE_INSTRUCTION + REMINDER_INSTRUCTION if satellite else "")
+    )
 
 
 async def run_bot(
-    transport: BaseTransport, runner_args: RunnerArguments, *, always_on: bool = False
+    transport: BaseTransport,
+    runner_args: RunnerArguments,
+    *,
+    satellite: SatelliteFrameSerializer | None = None,
 ) -> None:
     """Run the voice bot for this session.
 
@@ -180,8 +205,9 @@ async def run_bot(
         runner_args: Runner session arguments. Carries the request ``body``
             (e.g. dial-out settings, SIP call details) and ``session_id``; the
             standard web/telephony pipelines don't need it.
-        always_on: The client stays connected and silent most of the time (a satellite),
-            so the session must not end after minutes without speech.
+        satellite: The serializer of an EverHome satellite's connection, for a satellite
+            session: it stays connected and silent most of the time, so the session has
+            no idle timeout, and the bot gets the satellite's tools (volume).
     """
     logger.info("Starting bot")
 
@@ -192,7 +218,8 @@ async def run_bot(
     # Tools: web search plus every MCP server of mcp_servers.yaml (read at each session,
     # so a config change applies to the next conversation)
     mcp_tools, mcp_servers = await load_tools(load_servers())
-    tools = ToolsSchema(standard_tools=[rechercher_sur_internet, *mcp_tools])
+    satellite_tools = [regler_volume, *REMINDER_TOOLS] if satellite else []
+    tools = ToolsSchema(standard_tools=[rechercher_sur_internet, *satellite_tools, *mcp_tools])
     logger.info(f"{len(tools.standard_tools)} tools available")
 
     # LLM service
@@ -201,7 +228,7 @@ async def run_bot(
         settings=AnthropicLLMService.Settings(
             model=os.getenv("ANTHROPIC_MODEL") or "claude-haiku-5-5",
             max_tokens=512,
-            system_instruction=system_instruction(mcp_servers),
+            system_instruction=system_instruction(mcp_servers, satellite=bool(satellite)),
         ),
     )
 
@@ -215,6 +242,7 @@ async def run_bot(
     pipeline = Pipeline(
         [
             transport.input(),
+            *([SatelliteEvents()] if satellite else []),
             stt,
             user_aggregator,
             llm,
@@ -224,6 +252,9 @@ async def run_bot(
         ]
     )
 
+    async def send_to_satellite(message: dict):
+        await worker.queue_frames([OutputTransportMessageUrgentFrame(message=message)])
+
     worker = PipelineWorker(
         pipeline,
         params=PipelineParams(
@@ -231,10 +262,30 @@ async def run_bot(
             enable_usage_metrics=True,
         ),
         observers=[],
-        idle_timeout_secs=None if always_on else IDLE_TIMEOUT_SECS,
+        idle_timeout_secs=None if satellite else IDLE_TIMEOUT_SECS,
+        app_resources=SatelliteControl(satellite, send_to_satellite) if satellite else None,
     )
 
     runner = WorkerRunner(handle_sigint=runner_args.handle_sigint)
+
+    # Reminders and alarms ring on every connected satellite: a chime or a ringtone,
+    # then the bot says the message
+    stop_ringing = None
+    if satellite:
+
+        async def ring(reminder):
+            # "ring" first: while it rings, a touch key on the satellite stops it
+            await worker.queue_frames(
+                [
+                    OutputTransportMessageUrgentFrame(message={"satellite": "ring"}),
+                    OutputAudioRawFrame(
+                        audio=ringtone(reminder.alarm), sample_rate=16000, num_channels=1
+                    ),
+                    TTSSpeakFrame(spoken_message(reminder)),
+                ]
+            )
+
+        stop_ringing = register_satellite(ring)
 
     await runner.add_workers(worker)
 
@@ -256,6 +307,8 @@ async def run_bot(
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(transport, client):
         logger.info("Client disconnected")
+        if stop_ringing:
+            stop_ringing()
         await runner.cancel()
 
     await runner.run()
@@ -267,6 +320,7 @@ async def bot(runner_args: RunnerArguments):
     # SmallWebRTC serves the browser and Android clients. (Daily was dropped: its arm64 binary
     # needs a newer libgcc than Debian 12 ships.) The EverHome satellites (ESP32 + XVF3800)
     # stream raw PCM over the plain WebSocket route, /ws-client.
+    serializer = SatelliteFrameSerializer()
     transport_params = {
         "webrtc": lambda: TransportParams(
             audio_in_enabled=True,
@@ -275,14 +329,14 @@ async def bot(runner_args: RunnerArguments):
         "websocket": lambda: FastAPIWebsocketParams(
             audio_in_enabled=True,
             audio_out_enabled=True,
-            serializer=SatelliteFrameSerializer(),
+            serializer=serializer,
         ),
     }
 
     transport = await create_transport(runner_args, transport_params)
 
-    satellite = getattr(runner_args, "transport_type", None) == "websocket"
-    await run_bot(transport, runner_args, always_on=satellite)
+    is_satellite = getattr(runner_args, "transport_type", None) == "websocket"
+    await run_bot(transport, runner_args, satellite=serializer if is_satellite else None)
 
 
 if __name__ == "__main__":
