@@ -5,7 +5,9 @@ A Pipecat AI voice agent built with a cascade pipeline (STT → LLM → TTS).
 ## Configuration
 
 - **Bot Type**: Web
-- **Transport**: SmallWebRTC (browser, Android and ESP32 clients)
+- **Transport**: SmallWebRTC (browser, Android and ESP32 clients), plus raw PCM over the
+  plain WebSocket route `/ws-client` for the EverHome satellites (`satellite_serializer.py`:
+  16-bit mono 16 kHz both ways, `{"action": "clear"}` on interruption)
 - **Pipeline**: Cascade
   - **STT**: Gemini 3.5 Transcribe Live, fed only the speech detected by the local VAD (or Parakeet, local)
   - **LLM**: Anthropic Claude (Haiku)

@@ -29,7 +29,7 @@ from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.frames.frames import LLMRunFrame
 from pipecat.pipeline.pipeline import Pipeline
-from pipecat.pipeline.worker import PipelineParams, PipelineWorker
+from pipecat.pipeline.worker import IDLE_TIMEOUT_SECS, PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
@@ -41,10 +41,12 @@ from pipecat.services.anthropic.llm import AnthropicLLMService
 from pipecat.services.google.tts import GeminiTTSService
 from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import BaseTransport, TransportParams
+from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams
 from pipecat.workers.runner import WorkerRunner
 
 from gemini_stt import LocalVADGeminiSTTService
 from mcp_config import McpServer, load_servers, load_tools
+from satellite_serializer import SatelliteFrameSerializer
 from web_search import rechercher_sur_internet
 
 load_dotenv(override=True)
@@ -167,7 +169,9 @@ def system_instruction(servers: list[McpServer]) -> str:
     return " ".join(parts) + home_location_instruction()
 
 
-async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> None:
+async def run_bot(
+    transport: BaseTransport, runner_args: RunnerArguments, *, always_on: bool = False
+) -> None:
     """Run the voice bot for this session.
 
     Args:
@@ -176,6 +180,8 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
         runner_args: Runner session arguments. Carries the request ``body``
             (e.g. dial-out settings, SIP call details) and ``session_id``; the
             standard web/telephony pipelines don't need it.
+        always_on: The client stays connected and silent most of the time (a satellite),
+            so the session must not end after minutes without speech.
     """
     logger.info("Starting bot")
 
@@ -225,6 +231,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
             enable_usage_metrics=True,
         ),
         observers=[],
+        idle_timeout_secs=None if always_on else IDLE_TIMEOUT_SECS,
     )
 
     runner = WorkerRunner(handle_sigint=runner_args.handle_sigint)
@@ -257,18 +264,25 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments) -> Non
 async def bot(runner_args: RunnerArguments):
     """Main bot entry point."""
 
-    # SmallWebRTC only: it serves the browser, Android and ESP32 clients. (Daily was dropped:
-    # its arm64 binary needs a newer libgcc than Debian 12 ships.)
+    # SmallWebRTC serves the browser and Android clients. (Daily was dropped: its arm64 binary
+    # needs a newer libgcc than Debian 12 ships.) The EverHome satellites (ESP32 + XVF3800)
+    # stream raw PCM over the plain WebSocket route, /ws-client.
     transport_params = {
         "webrtc": lambda: TransportParams(
             audio_in_enabled=True,
             audio_out_enabled=True,
         ),
+        "websocket": lambda: FastAPIWebsocketParams(
+            audio_in_enabled=True,
+            audio_out_enabled=True,
+            serializer=SatelliteFrameSerializer(),
+        ),
     }
 
     transport = await create_transport(runner_args, transport_params)
 
-    await run_bot(transport, runner_args)
+    satellite = getattr(runner_args, "transport_type", None) == "websocket"
+    await run_bot(transport, runner_args, always_on=satellite)
 
 
 if __name__ == "__main__":
