@@ -13,9 +13,12 @@ pipecat pod's data volume, and for each one:
   the next version, waits for the image, points Argo CD at it, and watches the new pod.
   If it does not come up healthy, it puts the previous version back and reverts main.
 
-Usage (Windows, from this folder): ``uv run python agent.py`` (one pass), ``--dry-run``
-(reads and reports, changes nothing). Requires kubectl access to pi-kube, WSL
-(Ubuntu-20.04) with the GitHub SSH key, and Claude Code logged in on this PC.
+It runs either in the cluster (``AGENT_MODE=cluster``: the ``everhome-agent`` pod, next to
+pipecat, with the pipecat data volume, its own clone of the repo, a GitHub deploy key and
+a Claude Code token) or on the PC (git through WSL, files through ``kubectl exec``).
+
+Usage: ``python agent.py`` (one pass), ``--loop 30`` (a pass every 30 s, for the pod),
+``--dry-run`` (reads and reports, changes nothing).
 """
 
 import argparse
@@ -32,9 +35,18 @@ from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parent.parent  # pipecat-quickstart
-WORK = REPO.parent / "auto-update"  # worktrees, logs, lock
-ARGO_MANIFEST = Path(r"D:\remi.butet\EverHome\pi-kube\argocd\pipecat.yaml")
+IN_CLUSTER = os.getenv("AGENT_MODE") == "cluster"
+REPO = Path(os.getenv("AGENT_REPO_DIR") or HERE.parent.parent)  # pipecat-quickstart
+WORK = Path(os.getenv("AGENT_WORK_DIR") or REPO.parent / "auto-update")  # worktrees, logs
+# The pi-kube manifest kept in step with the deployed tag (PC only: not in the cluster)
+ARGO_MANIFEST = os.getenv(
+    "AGENT_ARGO_MANIFEST", "" if IN_CLUSTER else r"D:\remi.butet\EverHome\pi-kube\argocd\pipecat.yaml"
+)
+# With a data dir (the pod mounts pipecat's volume), the request files are read directly
+DATA_DIR = os.getenv("AGENT_DATA_DIR")
+# Python with the bot's dependencies for the checks (the pod's image has them)
+CHECK_PYTHON = os.getenv("AGENT_CHECK_PYTHON")
+REMOTE = os.getenv("AGENT_GIT_REMOTE", "git@github.com:rexbut/pipecat.git")
 WSL_DISTRO = "Ubuntu-20.04"
 GITHUB_REPO = "rexbut/pipecat"
 NAMESPACE, DEPLOYMENT = "pipecat", "pipecat"
@@ -85,13 +97,25 @@ def run(cmd: list[str], *, input: str | None = None, cwd: Path | None = None, ti
 
 
 def wsl_path(path: Path) -> str:
+    """A path as git sees it: as is in the cluster, under /mnt in WSL on the PC."""
+    if IN_CLUSTER:
+        return str(path)
     p = str(path.resolve()).replace("\\", "/")
     return f"/mnt/{p[0].lower()}{p[2:]}"
 
 
 def git(*args: str, cwd: Path = REPO, check=True) -> str:
-    """git in WSL, where the GitHub SSH key is."""
+    """git, in WSL on the PC (where the GitHub SSH key is)."""
+    if IN_CLUSTER:
+        return run(["git", "-C", str(cwd), *args], check=check)
     return run(["wsl", "-d", WSL_DISTRO, "--", "git", "-C", wsl_path(cwd), *args], check=check)
+
+
+def ensure_repo():
+    """The pod clones the repository at start (its work dir is not kept)."""
+    if not (REPO / ".git").exists():
+        REPO.parent.mkdir(parents=True, exist_ok=True)
+        run(["git", "clone", "-q", REMOTE, str(REPO)], timeout=900)
 
 
 def kubectl(*args: str, input: str | None = None) -> str:
@@ -103,9 +127,24 @@ def kubectl(*args: str, input: str | None = None) -> str:
 
 
 def read_pod_json(path: str, default):
+    if DATA_DIR:
+        local = Path(DATA_DIR) / Path(path).name
+        return json.loads(local.read_text("utf-8")) if local.exists() else default
     out = kubectl("-n", NAMESPACE, "exec", f"deploy/{DEPLOYMENT}", "--", "sh", "-c",
                   f"cat {path} 2>/dev/null || true")
     return json.loads(out) if out.strip() else default
+
+
+def write_pod_json(path: str, value):
+    text = json.dumps(value, ensure_ascii=False, indent=1)
+    if DATA_DIR:
+        local = Path(DATA_DIR) / Path(path).name
+        tmp = local.with_suffix(".agent.tmp")
+        tmp.write_text(text, "utf-8")
+        tmp.replace(local)
+        return
+    kubectl("-n", NAMESPACE, "exec", "-i", f"deploy/{DEPLOYMENT}", "--", "sh", "-c",
+            f"cat > {path}.tmp && mv {path}.tmp {path}", input=text)
 
 
 def set_status(request_id: str, **status):
@@ -116,9 +155,7 @@ def set_status(request_id: str, **status):
     agent = read_pod_json(AGENT, {})
     entry = agent.setdefault(request_id, {})
     entry.update(status, maj=datetime.now().isoformat(timespec="seconds"))
-    kubectl("-n", NAMESPACE, "exec", "-i", f"deploy/{DEPLOYMENT}", "--", "sh", "-c",
-            f"cat > {AGENT}.tmp && mv {AGENT}.tmp {AGENT}",
-            input=json.dumps(agent, ensure_ascii=False, indent=1))
+    write_pod_json(AGENT, agent)
     log(f"{request_id}: {status}")
 
 
@@ -127,8 +164,10 @@ def set_status(request_id: str, **status):
 
 
 def claude_exe() -> str:
+    if IN_CLUSTER and shutil.which("claude"):
+        return shutil.which("claude")
     found = sorted(
-        Path(os.environ["APPDATA"], "Claude", "claude-code").glob("*/*/claude.exe"),
+        Path(os.environ.get("APPDATA", "/nonexistent"), "Claude", "claude-code").glob("*/*/claude.exe"),
         key=lambda p: p.stat().st_mtime,
     )
     if found:
@@ -244,8 +283,11 @@ print("ok")
         env = dict(os.environ, IMPROVEMENTS_FILE=f"{data}/improvements.json",
                    REMINDERS_FILE=f"{data}/reminders.json", SATELLITES_FILE=f"{data}/sat.json",
                    PYTHONUTF8="1")
-        deps = [arg for dep in CHECK_DEPS for arg in ("--with", dep)]
-        base = ["uv", "run", "-q", "--no-project", *deps, "python"]
+        if CHECK_PYTHON:
+            base = [CHECK_PYTHON]
+        else:
+            deps = [arg for dep in CHECK_DEPS for arg in ("--with", dep)]
+            base = ["uv", "run", "-q", "--no-project", *deps, "python"]
         for cmd in ([*base, "-c", script, str(server)],
                     [*base, "-m", "pytest", "-q", "-p", "no:cacheprovider", str(server / "tests")]
                     if (server / "tests").is_dir() else None):
@@ -279,10 +321,12 @@ def point_argo_at(tag: str):
              "operation": {"initiatedBy": {"username": "everhome-agent"}, "sync": {"revision": ""}}}
     kubectl("-n", "argocd", "patch", "application", "pipecat", "--type", "merge",
             "-p", json.dumps(patch))
-    # Keep the manifest of the pi-kube folder in step (applied by hand otherwise)
-    text = ARGO_MANIFEST.read_text("utf-8")
-    text = re.sub(r'(- name: image\.tag\s*\n\s*value: )"[^"]*"', rf'\g<1>"{tag}"', text)
-    ARGO_MANIFEST.write_text(text, "utf-8")
+    # Keep the manifest of the pi-kube folder in step (on the PC; applied by hand otherwise)
+    if ARGO_MANIFEST and Path(ARGO_MANIFEST).exists():
+        manifest = Path(ARGO_MANIFEST)
+        text = manifest.read_text("utf-8")
+        text = re.sub(r'(- name: image\.tag\s*\n\s*value: )"[^"]*"', rf'\g<1>"{tag}"', text)
+        manifest.write_text(text, "utf-8")
 
 
 def wait_for_image(tag: str):
@@ -324,6 +368,9 @@ def deploy_request(request: dict, status: dict):
     tree = WORK / rid
     set_status(rid, statut="deploiement")
     git("fetch", "-q", "origin")
+    if not tree.exists():  # the pod restarted since: take the pushed branch back
+        git("worktree", "prune")
+        git("worktree", "add", "-q", "-B", f"auto/{rid}", wsl_path(tree), f"origin/auto/{rid}")
     git("rebase", "-q", "origin/main", cwd=tree)
     git("push", "-q", "origin", f"HEAD:main", cwd=tree)  # fast-forward only
     git("fetch", "-q", "--tags", "origin")
@@ -391,8 +438,20 @@ def main():
     global DRY_RUN
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dry-run", action="store_true", help="read and report only")
-    DRY_RUN = parser.parse_args().dry_run
+    parser.add_argument("--loop", type=int, metavar="SECONDS", help="a pass every SECONDS")
+    args = parser.parse_args()
+    DRY_RUN = args.dry_run
     WORK.mkdir(parents=True, exist_ok=True)
+    if IN_CLUSTER:
+        ensure_repo()
+    if args.loop:
+        log(f"agent started, a pass every {args.loop} s")
+        while True:
+            try:
+                one_pass()
+            except Exception as e:  # e.g. the pod being redeployed: try again later
+                log(f"pass failed: {e}")
+            time.sleep(args.loop)
     lock = WORK / "agent.lock"
     try:
         fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)

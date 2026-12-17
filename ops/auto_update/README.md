@@ -1,6 +1,6 @@
 # Auto-mise à jour d'EverHome, avec garde-fous
 
-Le bot peut demander une amélioration de son propre code. Un agent sur le PC la fait
+Le bot peut demander une amélioration de son propre code. Un agent sur pi-kube la fait
 écrire par Claude Code, la vérifie, et ne la déploie qu'après ta validation à la voix.
 
 ## Le circuit
@@ -8,8 +8,8 @@ Le bot peut demander une amélioration de son propre code. Un agent sur le PC la
 1. **Sur un satellite**, tu demandes une nouvelle capacité. Le bot la transmet avec
    `demander_amelioration`. Elle est rangée dans `/data/improvements.json`, sur le volume
    de pipecat.
-2. **L'agent du PC** (`agent.py`, toutes les 5 minutes) la prend en charge :
-   - il crée une branche `auto/<id>` dans un worktree, sous `D:\remi.butet\EverHome\pipecat\auto-update\` ;
+2. **L'agent** (`agent.py`, toutes les 30 secondes, sur pi-kube) la prend en charge :
+   - il crée une branche `auto/<id>` dans un worktree ;
    - Claude Code y écrit le changement. Il peut seulement lire et modifier des fichiers :
      ni commandes, ni web, ni serveurs MCP ;
    - l'agent vérifie le changement lui-même (voir les garde-fous plus bas), puis pousse
@@ -19,7 +19,7 @@ Le bot peut demander une amélioration de son propre code. Un agent sur le PC la
 4. **Seulement après ta validation**, l'agent :
    - fusionne la branche dans `main` et pose le tag de version suivant ;
    - attend que GitHub Actions construise l'image ;
-   - pointe Argo CD sur cette version et met à jour `pi-kube/argocd/pipecat.yaml` ;
+   - pointe Argo CD sur cette version (et met à jour `pi-kube/argocd/pipecat.yaml` quand il tourne sur le PC) ;
    - surveille le nouveau pod. S'il n'est pas prêt et stable, l'agent remet la version
      précédente et annule le commit sur `main`. Le satellite annonce le résultat.
 
@@ -38,16 +38,28 @@ Le bot peut demander une amélioration de son propre code. Un agent sur le PC la
 - **Déploiement :** seulement si tu as validé à la voix. Le bot n'a pas le droit de
   valider de lui-même.
 - **Retour arrière automatique** si le nouveau pod ne démarre pas.
-- Le journal est dans `auto-update\agent.log`, et la réponse complète de Claude Code dans
-  `auto-update\<id>.claude.txt`.
+- Le journal : `kubectl -n pipecat logs deploy/everhome-agent`.
 
-## Mise en route (une fois)
+## Où il tourne
 
-1. Connecte Claude Code sur ce PC : dans un terminal, lance le `claude.exe` de
-   `%APPDATA%\Claude\claude-code\<version>\<id>\`, puis tape `/login`.
-2. Teste une passe, qui ne fait que lire : `uv run python agent.py --dry-run`
-3. Planifie l'agent toutes les 5 minutes, avec le Planificateur de tâches :
+**Sur pi-kube** (mode normal) : le pod `everhome-agent`, dans le namespace `pipecat`, sur
+pi-kube02. Il monte le volume de pipecat, clone le dépôt au démarrage et fait une passe
+toutes les 30 secondes.
+- **Image :** `ghcr.io/rexbut/pipecat:agent-<version>`, construite par `.github/workflows/docker.yml`
+  pour chaque tag, par-dessus l'image pipecat de la même version.
+- **Chart :** `everhome-agent` du dépôt `charts`.
+- **Application Argo CD :** `pi-kube/argocd/everhome-agent.yaml`.
 
-```powershell
-schtasks /Create /TN "EverHome auto-update" /SC MINUTE /MO 5 /TR "uv run --no-project python D:\remi.butet\EverHome\pipecat\pipecat-quickstart\ops\auto_update\agent.py"
-```
+**Droits du pod :**
+- lire les pods de `pipecat` ;
+- lire et modifier l'application Argo CD `pipecat`, et elle seule ;
+- une clé de déploiement GitHub, en écriture sur ce seul dépôt ;
+- un jeton Claude Code.
+
+**Secrets, à créer une fois dans `pipecat` :**
+- `everhome-agent-ssh` (clé `id_ed25519`) : la clé privée de la clé de déploiement GitHub ;
+- `everhome-agent-claude` (clé `token`) : le jeton donné par `claude setup-token`.
+
+**Sur le PC** (dépannage) : `uv run python agent.py` fait une passe, avec `--dry-run` pour
+seulement lire. Il passe par WSL pour git et par `kubectl exec` pour les fichiers. Ne le
+lance pas pendant que le pod tourne.
