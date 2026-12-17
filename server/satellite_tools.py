@@ -89,7 +89,9 @@ SATELLITE_INSTRUCTION = (
     "regler_volume (de 0 à 10), puis confirme en quelques mots. Il t'écoute après « Hey "
     "Claude » ; quand on te dit d'arrêter de l'écouter (« stop », « arrête de m'écouter », "
     "« c'est bon, merci », « laisse tomber »), ou qu'il s'est réveillé par erreur et que ce "
-    "qu'il entend ne t'est pas adressé, utilise arreter_ecoute et ne dis rien de plus."
+    "qu'il entend ne t'est pas adressé, appelle arreter_ecoute sans rien dire : ni « d'accord », "
+    "ni « je suis en veille » ; toute réponse parlée le ferait écouter de nouveau. Ne prononce "
+    "jamais son mot de réveil (« Hey » suivi de ton nom) : dis « le mot de réveil »."
 )
 
 
