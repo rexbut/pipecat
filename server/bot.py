@@ -50,6 +50,7 @@ from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams
 from pipecat.workers.runner import WorkerRunner
 
 from gemini_stt import LocalVADGeminiSTTService
+from improvements import IMPROVEMENT_INSTRUCTION, IMPROVEMENT_TOOLS, start_watcher
 from mcp_config import McpServer, load_servers, load_tools
 from reminders import (
     REMINDER_INSTRUCTION,
@@ -188,7 +189,11 @@ def system_instruction(servers: list[McpServer], satellite_id: str | None = None
     return (
         " ".join(parts)
         + home_location_instruction()
-        + (satellite_instruction(satellite_id) + REMINDER_INSTRUCTION if satellite_id else "")
+        + (
+            satellite_instruction(satellite_id) + REMINDER_INSTRUCTION + IMPROVEMENT_INSTRUCTION
+            if satellite_id
+            else ""
+        )
     )
 
 
@@ -221,7 +226,7 @@ async def run_bot(
     # Tools: web search plus every MCP server of mcp_servers.yaml (read at each session,
     # so a config change applies to the next conversation)
     mcp_tools, mcp_servers = await load_tools(load_servers())
-    satellite_tools = [*SATELLITE_TOOLS, *REMINDER_TOOLS] if satellite else []
+    satellite_tools = [*SATELLITE_TOOLS, *REMINDER_TOOLS, *IMPROVEMENT_TOOLS] if satellite else []
     tools = ToolsSchema(standard_tools=[rechercher_sur_internet, *satellite_tools, *mcp_tools])
     logger.info(f"{len(tools.standard_tools)} tools available")
 
@@ -298,6 +303,7 @@ async def run_bot(
             )
 
         stop_ringing = register_satellite(ring)
+        start_watcher()  # announces the self-improvements' progress
 
     await runner.add_workers(worker)
 
