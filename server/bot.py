@@ -49,6 +49,7 @@ from pipecat.transports.base_transport import BaseTransport, TransportParams
 from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams
 from pipecat.workers.runner import WorkerRunner
 
+from date_tools import DATE_TOOLS
 from gemini_stt import LocalVADGeminiSTTService
 from improvements import IMPROVEMENT_INSTRUCTION, IMPROVEMENT_TOOLS, start_watcher
 from mcp_config import McpServer, load_servers, load_tools
@@ -227,7 +228,7 @@ async def run_bot(
     # so a config change applies to the next conversation)
     mcp_tools, mcp_servers = await load_tools(load_servers())
     satellite_tools = [*SATELLITE_TOOLS, *REMINDER_TOOLS, *IMPROVEMENT_TOOLS] if satellite else []
-    tools = ToolsSchema(standard_tools=[rechercher_sur_internet, *satellite_tools, *mcp_tools])
+    tools = ToolsSchema(standard_tools=[rechercher_sur_internet, *DATE_TOOLS, *satellite_tools, *mcp_tools])
     logger.info(f"{len(tools.standard_tools)} tools available")
 
     # LLM service
