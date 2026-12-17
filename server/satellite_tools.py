@@ -14,7 +14,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from loguru import logger
-from pipecat.frames.frames import Frame, InputTransportMessageFrame
+from pipecat.frames.frames import Frame, FunctionCallResultProperties, InputTransportMessageFrame
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.llm_service import FunctionCallParams
 
@@ -86,7 +86,10 @@ SATELLITE_INSTRUCTION = (
     " Tu parles en ce moment à travers un satellite EverHome : une petite enceinte de la "
     "maison, avec des micros, un anneau de lumières et deux touches de volume. Quand on te "
     "demande de parler plus fort ou moins fort, ou de changer le volume, utilise l'outil "
-    "regler_volume (de 0 à 10), puis confirme en quelques mots."
+    "regler_volume (de 0 à 10), puis confirme en quelques mots. Il t'écoute après « Hey "
+    "Claude » ; quand on te dit d'arrêter de l'écouter (« stop », « arrête de m'écouter », "
+    "« c'est bon, merci », « laisse tomber »), ou qu'il s'est réveillé par erreur et que ce "
+    "qu'il entend ne t'est pas adressé, utilise arreter_ecoute et ne dis rien de plus."
 )
 
 
@@ -149,6 +152,9 @@ class SatelliteControl:
         """Set the satellite's volume (0 to 10)."""
         await self._send({"satellite": "volume", "niveau": level})
         self._serializer.volume = level
+
+    async def stop_listening(self):
+        await self._send({"satellite": "veille"})
 
 
 async def regler_volume(
@@ -215,4 +221,18 @@ async def noter_sur_ce_satellite(
     await params.result_callback({"notes": profile["notes"]})
 
 
-SATELLITE_TOOLS = [regler_volume, definir_piece, noter_sur_ce_satellite]
+async def arreter_ecoute(params: FunctionCallParams):
+    """Remet le satellite en veille : il arrête de t'écouter jusqu'au prochain « Hey Claude ».
+
+    À utiliser quand on te demande d'arrêter d'écouter, ou quand le satellite s'est
+    réveillé par erreur (ce qu'il entend ne t'est pas adressé).
+    """
+    control: SatelliteControl = params.app_resources
+    await control.stop_listening()
+    logger.info(f"Satellite {control.satellite_id}: back to standby")
+    await params.result_callback(
+        {"veille": True}, properties=FunctionCallResultProperties(run_llm=False)
+    )
+
+
+SATELLITE_TOOLS = [regler_volume, definir_piece, noter_sur_ce_satellite, arreter_ecoute]
