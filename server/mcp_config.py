@@ -21,13 +21,28 @@ token is missing simply stays off. ``enabled: false`` turns a server off explici
 
 stdio servers take ``command`` (a full command line), optional ``args``, ``env`` and
 ``create_parent_dirs`` (files whose directory must exist before the server starts).
+
+An http server can also take ``oauth`` instead of a fixed ``Authorization`` header, for
+servers whose access tokens expire (Google's last an hour, while a satellite session stays
+open for days). The bot then gets a fresh access token from the refresh token whenever the
+current one is about to expire, and puts it on every request::
+
+      google-calendar:
+        url: https://calendarmcp.googleapis.com/mcp/v1self
+        oauth:
+          token_url: https://oauth2.googleapis.com/token
+          client_id: ${GOOGLE_CLIENT_ID}
+          client_secret: ${GOOGLE_CLIENT_SECRET}
+          refresh_token: ${GOOGLE_REFRESH_TOKEN}
 """
 
 import asyncio
 import os
 import re
 import shlex
-from contextlib import suppress
+import sys
+import time
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -37,6 +52,8 @@ from loguru import logger
 from mcp import StdioServerParameters
 from mcp.client.session_group import SseServerParameters, StreamableHttpParameters
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
+from mcp.client.streamable_http import streamable_http_client
+from pipecat.services import mcp_service
 from pipecat.services.mcp_service import MCPClient, ServerParameters
 
 BOT_DIR = Path(__file__).resolve().parent
@@ -47,6 +64,99 @@ DEFAULT_TIMEOUT = 5.0
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^{}]*))?\}")
 # Tool names Anthropic accepts
 _TOOL_NAME = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+
+
+OAUTH_KEYS = ("token_url", "client_id", "client_secret", "refresh_token")
+# Renew an access token this long before it expires
+TOKEN_MARGIN = 120.0
+
+
+class OAuthStreamableHttpParameters(StreamableHttpParameters):
+    """Streamable HTTP parameters whose bearer token comes from an OAuth refresh token."""
+
+    oauth: dict[str, str]
+
+
+# Access tokens by (token_url, client_id, refresh_token): token and expiry (epoch seconds)
+_tokens: dict[tuple[str, str, str], tuple[str, float]] = {}
+_token_locks: dict[tuple[str, str, str], asyncio.Lock] = {}
+
+
+def _http_family():
+    """The httpx module the MCP SDK is built on (its client and Auth must match)."""
+    module = sys.modules[streamable_http_client.__module__]
+    return getattr(module, "httpx2", None) or module.httpx
+
+
+async def _access_token(oauth: dict[str, str], http, force: bool = False) -> str:
+    """A valid access token, renewed from the refresh token when needed."""
+    key = (oauth["token_url"], oauth["client_id"], oauth["refresh_token"])
+    lock = _token_locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        cached = _tokens.get(key)
+        if cached and not force and cached[1] - TOKEN_MARGIN > time.time():
+            return cached[0]
+        async with http.AsyncClient(timeout=10.0) as client:
+            response = await client.post(
+                oauth["token_url"],
+                data={
+                    "grant_type": "refresh_token",
+                    "client_id": oauth["client_id"],
+                    "client_secret": oauth["client_secret"],
+                    "refresh_token": oauth["refresh_token"],
+                },
+            )
+        if response.status_code != 200:
+            # The body names the OAuth error (e.g. invalid_grant), never a token
+            raise RuntimeError(f"OAuth token refresh failed ({response.status_code}): {response.text[:200]}")
+        data = response.json()
+        _tokens[key] = (data["access_token"], time.time() + float(data.get("expires_in", 3600)))
+        return data["access_token"]
+
+
+def _refreshing_auth(oauth: dict[str, str], http):
+    """An httpx Auth that sets a fresh bearer token, and retries once on a 401."""
+
+    class RefreshingAuth(http.Auth):
+        async def async_auth_flow(self, request):
+            request.headers["Authorization"] = f"Bearer {await _access_token(oauth, http)}"
+            response = yield request
+            if response.status_code == 401:
+                request.headers["Authorization"] = f"Bearer {await _access_token(oauth, http, force=True)}"
+                yield request
+
+    return RefreshingAuth()
+
+
+_plain_transport = mcp_service._streamable_http_transport
+
+
+@asynccontextmanager
+async def _transport(params: StreamableHttpParameters):
+    """Pipecat's streamable-HTTP transport, plus OAuth refresh for OAuth parameters."""
+    if not isinstance(params, OAuthStreamableHttpParameters):
+        async with _plain_transport(params) as streams:
+            yield streams
+        return
+    http = _http_family()
+    async with http.AsyncClient(
+        headers=params.headers,
+        auth=_refreshing_auth(params.oauth, http),
+        timeout=http.Timeout(
+            mcp_service._timeout_seconds(params.timeout),
+            read=mcp_service._timeout_seconds(params.sse_read_timeout),
+        ),
+        follow_redirects=True,
+    ) as client:
+        async with streamable_http_client(
+            params.url, http_client=client, terminate_on_close=params.terminate_on_close
+        ) as streams:
+            yield streams
+
+
+# Pipecat (1.17) builds the HTTP client itself, with fixed headers only: wrap it so that
+# OAuth servers get a refreshing Auth. Other servers go through Pipecat's own code.
+mcp_service._streamable_http_transport = _transport
 
 
 @dataclass
@@ -93,6 +203,15 @@ def _server_params(name: str, config: dict) -> ServerParameters | None:
             logger.warning(f"MCP {name}: skipped, no url")
             return None
         headers = {key: str(value) for key, value in (config.get("headers") or {}).items()}
+        oauth = config.get("oauth")
+        if oauth:
+            missing = [key for key in OAUTH_KEYS if not oauth.get(key)]
+            if transport != "http" or missing:
+                logger.warning(f"MCP {name}: skipped, oauth needs transport http and {', '.join(OAUTH_KEYS)}")
+                return None
+            return OAuthStreamableHttpParameters(
+                url=config["url"], headers=headers or None, oauth={key: str(oauth[key]) for key in OAUTH_KEYS}
+            )
         cls = StreamableHttpParameters if transport == "http" else SseServerParameters
         return cls(url=config["url"], headers=headers or None)
     if transport == "stdio":
