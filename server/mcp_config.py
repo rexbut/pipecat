@@ -14,6 +14,10 @@ server names to their settings::
         instructions: >-           # optional, appended to the system prompt
           Use the GitHub tools for questions about my repositories.
 
+Two servers that expose the same tools (e.g. two Gmail accounts) take ``tool_prefix``
+(``perso_`` -> ``perso_search_threads``) and an optional ``label`` put in front of each
+description, so the model can tell them apart; calls go to the server under the real name.
+
 ``${VAR}`` and ``${VAR:-default}`` are replaced by environment variables (defaults may
 themselves contain ``${OTHER}``); ``${BOT_DIR}`` is the directory of the bot. A server
 that references an unset variable without a default is skipped, so a server whose
@@ -168,6 +172,8 @@ class McpServer:
     tools: list[str] | None
     timeout: float
     instructions: str
+    tool_prefix: str = ""
+    label: str = ""
 
 
 def _expand(value: Any, missing: set[str]) -> Any:
@@ -259,6 +265,8 @@ def load_servers(path: str | Path | None = None) -> list[McpServer]:
                 tools=config.get("tools") or None,
                 timeout=float(config.get("timeout") or DEFAULT_TIMEOUT),
                 instructions=(config.get("instructions") or "").strip(),
+                tool_prefix=str(config.get("tool_prefix") or ""),
+                label=str(config.get("label") or ""),
             )
         )
     return servers
@@ -282,9 +290,30 @@ async def connect(server: McpServer) -> list[FunctionSchema]:
         with suppress(Exception):
             await client.close()
         return []
-    names = [tool.name for tool in tools.standard_tools]
+    schemas = list(tools.standard_tools)
+    if server.tool_prefix:
+        schemas = [_prefixed(tool, client, server) for tool in schemas]
+    names = [tool.name for tool in schemas]
     logger.info(f"MCP {server.name}: {len(names)} tools ({', '.join(names)})")
-    return list(tools.standard_tools)
+    return schemas
+
+
+def _prefixed(tool: FunctionSchema, client: MCPClient, server: McpServer) -> FunctionSchema:
+    """The same tool under ``tool_prefix + name``; the call still uses the server's real name."""
+    original = tool.name
+
+    async def handler(params):
+        # Pipecat 1.17: _call_tool runs the MCP call on the client's persistent session
+        await client._call_tool(original, params.arguments, params.result_callback)
+
+    label = f"[{server.label}] " if server.label else ""
+    return FunctionSchema(
+        name=f"{server.tool_prefix}{original}"[:64],
+        description=label + (tool.description or ""),
+        properties=tool.properties,
+        required=tool.required,
+        handler=handler,
+    )
 
 
 async def load_tools(

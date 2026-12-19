@@ -1,20 +1,27 @@
-"""One-time Google consent for the satellite's Google Calendar tools.
+"""One-time Google consent for the satellite's Google Calendar and Gmail tools (read-only mail).
 
 Opens your browser on Google's consent page, receives the answer on this PC
 (http://127.0.0.1:8765/), trades it for a refresh token, and stores the client id,
 client secret and refresh token straight into the Kubernetes Secret the bot reads
-(pipecat/google-calendar-satellite). Nothing secret is printed.
+(pipecat/google-satellite). Nothing secret is printed.
 
 Usage (from this folder, with the OAuth client JSON downloaded from Google Cloud):
 
     uv run python consent.py client_secret_XXXX.json
+    uv run python consent.py client_secret_PRO.json --compte pro
+
+« --compte pro » : un deuxième compte Google, pour sa boîte Gmail seulement (lecture). Ses
+identifiants vont dans le Secret pipecat/google-satellite-pro (GOOGLE_PRO_*). Sans option :
+compte principal, agenda + Gmail, Secret pipecat/google-satellite (GOOGLE_*).
 
 The client must be a "Desktop app" client (or a "Web application" client with
 http://127.0.0.1:8765/ in its authorized redirect URIs), created with
 "Use this client for an AI-powered agent", in a project where the Google Calendar API
-and the Calendar MCP API are enabled.
+and the Calendar MCP API are enabled, plus the Gmail API and the Gmail MCP API
+(gmail.googleapis.com, gmailmcp.googleapis.com).
 """
 
+import argparse
 import base64
 import hashlib
 import json
@@ -30,14 +37,15 @@ PORT = 8765
 REDIRECT = f"http://127.0.0.1:{PORT}/"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
-SCOPES = [
+CALENDAR_SCOPES = [
     "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
     "https://www.googleapis.com/auth/calendar.events.freebusy",
     "https://www.googleapis.com/auth/calendar.events.readonly",
     "https://www.googleapis.com/auth/calendar.events",
 ]
+# Gmail en lecture seule : savoir si des e-mails importants sont arrivés, rien envoyer ni effacer
+GMAIL_SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
 NAMESPACE = "pipecat"
-SECRET = "google-calendar-satellite"
 
 
 def load_client(path: str) -> tuple[str, str]:
@@ -81,9 +89,15 @@ def wait_for_code(state: str) -> str:
 
 
 def main() -> None:
-    if len(sys.argv) != 2:
-        sys.exit(__doc__)
-    client_id, client_secret = load_client(sys.argv[1])
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("client_json")
+    ap.add_argument("--compte", choices=["principal", "pro"], default="principal")
+    args = ap.parse_args()
+    if args.compte == "pro":
+        scopes, secret, prefix = GMAIL_SCOPES, "google-satellite-pro", "GOOGLE_PRO"
+    else:
+        scopes, secret, prefix = CALENDAR_SCOPES + GMAIL_SCOPES, "google-satellite", "GOOGLE"
+    client_id, client_secret = load_client(args.client_json)
     state = secrets.token_urlsafe(16)
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
@@ -91,7 +105,7 @@ def main() -> None:
         "client_id": client_id,
         "redirect_uri": REDIRECT,
         "response_type": "code",
-        "scope": " ".join(SCOPES),
+        "scope": " ".join(scopes),
         "access_type": "offline",
         "prompt": "consent",
         "state": state,
@@ -116,7 +130,7 @@ def main() -> None:
     if not refresh:
         sys.exit("Google n'a pas renvoyé de jeton de renouvellement : relance le script.")
     granted = set(tokens.get("scope", "").split())
-    missing = [scope.rsplit("/", 1)[1] for scope in SCOPES if scope not in granted]
+    missing = [scope.rsplit("/", 1)[1] for scope in scopes if scope not in granted]
     if missing:
         print("Attention, autorisations non accordées :", ", ".join(missing))
 
@@ -126,17 +140,17 @@ def main() -> None:
     manifest = {
         "apiVersion": "v1",
         "kind": "Secret",
-        "metadata": {"name": SECRET, "namespace": NAMESPACE},
+        "metadata": {"name": secret, "namespace": NAMESPACE},
         "type": "Opaque",
         "data": {
-            "GOOGLE_CLIENT_ID": b64(client_id),
-            "GOOGLE_CLIENT_SECRET": b64(client_secret),
-            "GOOGLE_REFRESH_TOKEN": b64(refresh),
+            f"{prefix}_CLIENT_ID": b64(client_id),
+            f"{prefix}_CLIENT_SECRET": b64(client_secret),
+            f"{prefix}_REFRESH_TOKEN": b64(refresh),
         },
     }
     # Through stdin, so the values never appear on a command line
     subprocess.run(["kubectl", "apply", "-f", "-"], input=json.dumps(manifest), text=True, check=True)
-    print(f"Secret {NAMESPACE}/{SECRET} enregistré. Le satellite aura l'agenda au prochain redémarrage de Pipecat.")
+    print(f"Secret {NAMESPACE}/{secret} enregistré. Pris en compte au prochain redémarrage de Pipecat.")
 
 
 if __name__ == "__main__":
