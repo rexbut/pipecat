@@ -10,11 +10,19 @@ about it. The bot sets them with ``definir_piece`` and ``noter_sur_ce_satellite`
 
 import json
 import os
+import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from loguru import logger
-from pipecat.frames.frames import Frame, FunctionCallResultProperties, InputTransportMessageFrame
+from pipecat.frames.frames import (
+    BotStoppedSpeakingFrame,
+    Frame,
+    FunctionCallResultProperties,
+    InputTransportMessageFrame,
+    LLMMessagesUpdateFrame,
+    TranscriptionFrame,
+)
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.llm_service import FunctionCallParams
 
@@ -110,6 +118,39 @@ class SatelliteEvents(FrameProcessor):
                 logger.info("Satellite: stop pressed, interrupting the bot")
                 await self.broadcast_interruption()
             return
+        await self.push_frame(frame, direction)
+
+
+# Après ce silence, une nouvelle phrase ouvre une nouvelle conversation (contexte vidé) :
+# l'assistant ne reste pas sur une consigne d'il y a longtemps (« arrête », mise en veille...).
+FRESH_CONVERSATION_S = float(os.getenv("SATELLITE_FRESH_CONVERSATION_S") or 60)
+
+
+class FreshConversation(FrameProcessor):
+    """Between the STT and the user aggregator: empties the conversation when the
+    satellite has been quiet for FRESH_CONVERSATION_S (no transcription, bot not speaking).
+
+    A satellite session lasts for days; without this, an old instruction (a « stop » taken
+    for itself, a standby) kept steering the next requests. The system prompt and the
+    satellite's own memory are untouched.
+    """
+
+    def __init__(self, idle_s: float = FRESH_CONVERSATION_S):
+        super().__init__()
+        self._idle_s = idle_s
+        self._last = time.monotonic()
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        """Clear the context before the first transcription after a long silence."""
+        await super().process_frame(frame, direction)
+        if isinstance(frame, BotStoppedSpeakingFrame):
+            self._last = time.monotonic()
+        elif isinstance(frame, TranscriptionFrame) and direction == FrameDirection.DOWNSTREAM:
+            now = time.monotonic()
+            if now - self._last > self._idle_s:
+                logger.info(f"Satellite: {now - self._last:.0f}s of silence, new conversation")
+                await self.push_frame(LLMMessagesUpdateFrame(messages=[], run_llm=False))
+            self._last = now
         await self.push_frame(frame, direction)
 
 

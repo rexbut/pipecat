@@ -64,6 +64,7 @@ from reminders import (
 from satellite_serializer import SatelliteFrameSerializer
 from satellite_tools import (
     SATELLITE_TOOLS,
+    FreshConversation,
     SatelliteControl,
     SatelliteEvents,
     satellite_instruction,
@@ -255,6 +256,7 @@ async def run_bot(
             transport.input(),
             *([SatelliteEvents()] if satellite else []),
             stt,
+            *([FreshConversation()] if satellite else []),
             user_aggregator,
             llm,
             tts,
