@@ -125,10 +125,13 @@ def make_stt():
             )
         except Exception as e:
             logger.error(f"Parakeet STT unavailable ({e}): using Gemini STT")
-    # Gemini Live transcription with a French hint, fed only the utterances the local VAD hears
+    # Gemini Live transcription with a French hint, fed only the utterances the local VAD hears;
+    # GEMINI_STT_MODEL picks the model (e.g. gemini-transcribe-live-1)
+    model = os.getenv("GEMINI_STT_MODEL") or "gemini-3.5-transcribe-live"
+    logger.info(f"Gemini STT model: {model}")
     return LocalVADGeminiSTTService(
         api_key=os.getenv("GOOGLE_API_KEY"),
-        settings=LocalVADGeminiSTTService.Settings(languages=[Language.FR]),
+        settings=LocalVADGeminiSTTService.Settings(model=model, languages=[Language.FR]),
     )
 
 
