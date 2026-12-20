@@ -184,9 +184,8 @@ BASE_INSTRUCTION = (
     "et sans proposer d'aide supplémentaire ni poser de question en fin de "
     "réponse. Pour l'actualité, la météo, les horaires, les prix ou "
     "tout fait récent ou dont tu n'es pas sûr, cherche sur internet plutôt "
-    "que de répondre de mémoire ; une recherche prend quelques secondes, alors "
-    "dis d'abord juste « Je regarde. », puis donne l'essentiel du résultat en "
-    "une phrase."
+    "que de répondre de mémoire ; la recherche annonce elle-même « Je regarde. » : "
+    "ne dis rien avant de chercher, puis donne l'essentiel du résultat en une phrase."
 )
 
 
@@ -277,6 +276,13 @@ async def run_bot(
 
     async def send_to_satellite(message: dict):
         await worker.queue_frames([OutputTransportMessageUrgentFrame(message=message)])
+
+    if satellite:
+
+        @user_aggregator.event_handler("on_user_turn_message_added")
+        async def on_user_turn_message_added(aggregator, message):
+            # The LLM answers now: the satellite's ring shows it until the bot speaks
+            await send_to_satellite({"satellite": "reflechit"})
 
     worker = PipelineWorker(
         pipeline,

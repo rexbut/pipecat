@@ -9,6 +9,7 @@ import os
 
 from anthropic import APIConnectionError, APIStatusError, AsyncAnthropic
 from loguru import logger
+from pipecat.frames.frames import TTSSpeakFrame
 from pipecat.services.llm_service import FunctionCallParams
 
 MAX_CONTINUATIONS = 2
@@ -82,6 +83,8 @@ async def rechercher_sur_internet(params: FunctionCallParams, question: str):
         question: La question complète et autonome à rechercher, en français, avec le
             lieu et la date si c'est pertinent (par exemple "météo à Lyon demain").
     """
+    # A search takes a few seconds: say so at once, whatever the LLM wrote before the call
+    await params.llm.push_frame(TTSSpeakFrame("Je regarde."))
     try:
         answer = await search_web(question)
     except (APIStatusError, APIConnectionError) as e:
