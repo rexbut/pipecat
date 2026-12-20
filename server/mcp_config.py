@@ -302,9 +302,16 @@ async def connect(server: McpServer) -> list[FunctionSchema]:
     if server.tool_prefix:
         schemas = [_prefixed(tool, client, server) for tool in schemas]
     checked = []
-    for tool in schemas:
+    for i, tool in enumerate(schemas):
         if tool.handler and is_protected(tool.name, server.voice_check):
-            tool.handler = guard(tool.name, tool.handler)
+            # FunctionSchema is read-only: a new schema carries the guarded handler
+            schemas[i] = FunctionSchema(
+                name=tool.name,
+                description=tool.description,
+                properties=tool.properties,
+                required=tool.required,
+                handler=guard(tool.name, tool.handler),
+            )
             checked.append(tool.name)
     names = [tool.name for tool in schemas]
     logger.info(f"MCP {server.name}: {len(names)} tools ({', '.join(names)})")
