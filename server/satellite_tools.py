@@ -108,15 +108,21 @@ class SatelliteEvents(FrameProcessor):
 
     ``{"event": "stop"}``, sent when a touch key is pressed while an alarm or a
     reminder rings, interrupts the bot: the ringtone and the message stop.
+    ``{"event": "wake", "p": .., "fond": .., "seuil": ..}`` is logged at each wake word.
     """
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         """Interrupt on a stop event; pass every other frame on."""
         await super().process_frame(frame, direction)
         if isinstance(frame, InputTransportMessageFrame) and isinstance(frame.message, dict):
-            if frame.message.get("event") == "stop":
+            event = frame.message.get("event")
+            if event == "stop":
                 logger.info("Satellite: stop pressed, interrupting the bot")
                 await self.broadcast_interruption()
+            elif event == "wake":
+                # probabilité du mot de réveil et bruit de fond au moment du réveil
+                m = frame.message
+                logger.info(f"Satellite: wake word (p={m.get('p')}, cutoff={m.get('seuil')}, noise={m.get('fond')} dB)")
             return
         await self.push_frame(frame, direction)
 
