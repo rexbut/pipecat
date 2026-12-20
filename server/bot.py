@@ -36,6 +36,8 @@ from pipecat.frames.frames import (
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import IDLE_TIMEOUT_SECS, PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.turns.user_start import MinWordsUserTurnStartStrategy
+from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
@@ -251,7 +253,17 @@ async def run_bot(
     context = LLMContext(tools=tools)
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
-        user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()),
+        user_params=LLMUserAggregatorParams(
+            vad_analyzer=SileroVADAnalyzer(),
+            # The satellite's mics stay open while the bot speaks, and the remains of its own
+            # voice make the VAD fire: a turn starts on recognised words, 2 while the bot
+            # speaks (its echo gives none), 1 otherwise
+            user_turn_strategies=(
+                UserTurnStrategies(start=[MinWordsUserTurnStartStrategy(min_words=2)])
+                if satellite
+                else None
+            ),
+        ),
     )
 
     # Every wake of the satellite, kept to retrain the wake word (wakes.py)
