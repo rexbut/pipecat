@@ -257,10 +257,9 @@ async def run_bot(
         user_params=LLMUserAggregatorParams(
             vad_analyzer=SileroVADAnalyzer(),
             # The satellite's mics stay open while the bot speaks, and the remains of its own
-            # voice make the VAD fire: a turn starts on recognised words, 2 while the bot
-            # speaks (its echo gives none), 1 otherwise
+            # voice make the VAD fire: a turn starts on a recognised word (its echo gives none)
             user_turn_strategies=(
-                UserTurnStrategies(start=[MinWordsUserTurnStartStrategy(min_words=2)])
+                UserTurnStrategies(start=[MinWordsUserTurnStartStrategy(min_words=1)])
                 if satellite
                 else None
             ),
@@ -291,6 +290,16 @@ async def run_bot(
         await worker.queue_frames([OutputTransportMessageUrgentFrame(message=message)])
 
     if satellite:
+
+        # The server, which hears the voice through the noise, keeps the satellite listening
+        # while the user talks; the satellite's own level threshold only opens the listening
+        @user_aggregator.event_handler("on_user_turn_started")
+        async def on_user_turn_started(aggregator, strategy):
+            await send_to_satellite({"satellite": "ecoute"})
+
+        @user_aggregator.event_handler("on_user_turn_stopped")
+        async def on_user_turn_stopped(aggregator, strategy, message):
+            await send_to_satellite({"satellite": "fin_ecoute"})
 
         @user_aggregator.event_handler("on_user_turn_message_added")
         async def on_user_turn_message_added(aggregator, message):
