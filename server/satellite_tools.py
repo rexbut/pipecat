@@ -185,6 +185,7 @@ class SatelliteControl:
         send: Callable[[dict], Awaitable[None]],
         satellite_id: str = "satellite",
         wake_log: WakeLog | None = None,
+        voice=None,
     ):
         """Keep the session's serializer (last reported volume) and a way to message the satellite.
 
@@ -198,6 +199,7 @@ class SatelliteControl:
         self._send = send
         self.satellite_id = satellite_id
         self.wake_log = wake_log
+        self.voice = voice  # speaker_check.VoiceCheck, for sensitive tools
 
     def update_profile(self, change: Callable[[dict], None]) -> dict:
         """Apply ``change`` to this satellite's memory and save it; returns the new memory."""

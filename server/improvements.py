@@ -27,6 +27,7 @@ from loguru import logger
 from pipecat.services.llm_service import FunctionCallParams
 
 import reminders
+from speaker_check import voice_allows
 
 
 def _data_dir() -> Path:
@@ -202,6 +203,8 @@ async def valider_amelioration(params: FunctionCallParams, id: str):
     Args:
         id: L'identifiant de l'amélioration, par exemple "a3".
     """
+    if not await voice_allows(params, "valider_amelioration"):
+        return
     requests = load_requests()
     request = _find(requests, id)
     if request is None:

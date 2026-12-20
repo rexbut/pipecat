@@ -18,6 +18,10 @@ Two servers that expose the same tools (e.g. two Gmail accounts) take ``tool_pre
 (``perso_`` -> ``perso_search_threads``) and an optional ``label`` put in front of each
 description, so the model can tell them apart; calls go to the server under the real name.
 
+``voice_check`` lists the tools (regular expressions on their final name, ``true`` for
+all of them) that run only when the voice that asked is the owner's (``speaker_check``):
+e.g. ``voice_check: ["^(create|update|delete)_"]`` for the writes of a server.
+
 ``${VAR}`` and ``${VAR:-default}`` are replaced by environment variables (defaults may
 themselves contain ``${OTHER}``); ``${BOT_DIR}`` is the directory of the bot. A server
 that references an unset variable without a default is skipped, so a server whose
@@ -47,7 +51,7 @@ import shlex
 import sys
 import time
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +63,8 @@ from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from mcp.client.streamable_http import streamable_http_client
 from pipecat.services import mcp_service
 from pipecat.services.mcp_service import MCPClient, ServerParameters
+
+from speaker_check import guard, is_protected
 
 BOT_DIR = Path(__file__).resolve().parent
 # A slow server delays the start of every conversation: keep this short
@@ -174,6 +180,7 @@ class McpServer:
     instructions: str
     tool_prefix: str = ""
     label: str = ""
+    voice_check: list[str] = field(default_factory=list)
 
 
 def _expand(value: Any, missing: set[str]) -> Any:
@@ -267,6 +274,7 @@ def load_servers(path: str | Path | None = None) -> list[McpServer]:
                 instructions=(config.get("instructions") or "").strip(),
                 tool_prefix=str(config.get("tool_prefix") or ""),
                 label=str(config.get("label") or ""),
+                voice_check=_voice_patterns(name, config.get("voice_check")),
             )
         )
     return servers
@@ -293,9 +301,32 @@ async def connect(server: McpServer) -> list[FunctionSchema]:
     schemas = list(tools.standard_tools)
     if server.tool_prefix:
         schemas = [_prefixed(tool, client, server) for tool in schemas]
+    checked = []
+    for tool in schemas:
+        if tool.handler and is_protected(tool.name, server.voice_check):
+            tool.handler = guard(tool.name, tool.handler)
+            checked.append(tool.name)
     names = [tool.name for tool in schemas]
     logger.info(f"MCP {server.name}: {len(names)} tools ({', '.join(names)})")
+    if checked:
+        logger.info(f"MCP {server.name}: voice checked: {', '.join(checked)}")
     return schemas
+
+
+def _voice_patterns(name: str, value: Any) -> list[str]:
+    """``voice_check`` as a list of valid regular expressions (``true``: every tool)."""
+    if value is True:
+        return [".*"]
+    patterns = [value] if isinstance(value, str) else list(value or [])
+    valid = []
+    for p in patterns:
+        try:
+            re.compile(str(p))
+            valid.append(str(p))
+        except re.error:
+            logger.error(f"MCP {name}: voice_check pattern {p!r} invalid, every tool checked")
+            return [".*"]
+    return valid
 
 
 def _prefixed(tool: FunctionSchema, client: MCPClient, server: McpServer) -> FunctionSchema:
