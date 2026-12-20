@@ -17,7 +17,6 @@ of the next training. Only the last WAKES_KEEP wakes are kept (voice recordings)
 import base64
 import json
 import os
-import re
 import time
 import wave
 from datetime import datetime
@@ -26,9 +25,8 @@ from pathlib import Path
 from loguru import logger
 
 WAKE_FOLLOW_S = 20.0
-# a false wake reported up to this long afterwards, after a new « Hey Claude »
-REPORT_WINDOW_S = 15 * 60
-_REPORT = re.compile(r"réveill|reveill|déclench|declench|pour rien|tout seul|faux", re.I)
+# a wake this long before the reported one, in which nobody spoke, is false too
+PREVIOUS_SILENT_S = 60.0
 WAKES_KEEP = int(os.getenv("SATELLITE_WAKES_KEEP") or 1500)
 
 
@@ -116,20 +114,18 @@ class WakeLog:
     def mark_false(self) -> bool:
         """Label as "faux" the wake the user reports as a false one.
 
-        Often the false wake has ended and the user wakes the satellite again to report
-        it (« Hey Claude, tu t'es réveillé pour rien »): when the last wake's first words
-        are that report, the wake before it is the false one.
+        The user reports it while the false wake is still listening (« tu t'es déclenché
+        pour rien », with no « Hey Claude »): the last wake is the false one. A wake just
+        before it in which nobody spoke is a false one too (two in a row).
         """
-        path = self._recent()
-        if path and self._previous and time.monotonic() - self._previous[1] < REPORT_WINDOW_S:
+        if self._previous and time.monotonic() - self._previous[1] < PREVIOUS_SILENT_S:
             try:
-                said = json.loads(path.read_text("utf-8")).get("transcriptions") or []
+                said = json.loads(self._previous[0].read_text("utf-8")).get("transcriptions")
             except (OSError, ValueError):
-                said = []
-            if said and _REPORT.search(said[0]):
+                said = None
+            if said == []:
                 self._update(self._previous[0], lambda i: i.update(etiquette="faux"))
-                logger.info(f"Wake {self._previous[0].stem} labelled faux (reported afterwards)")
-                return True
+                logger.info(f"Wake {self._previous[0].stem} labelled faux (silent, just before)")
         return self.mark("faux")
 
     def _prune(self):
