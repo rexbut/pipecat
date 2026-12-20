@@ -26,6 +26,7 @@ from pipecat.frames.frames import (
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.llm_service import FunctionCallParams
 
+import ha_mqtt
 from satellite_serializer import SatelliteFrameSerializer
 from wakes import WakeLog
 
@@ -133,6 +134,7 @@ class SatelliteEvents(FrameProcessor):
                 logger.info(f"Satellite: wake word (p={m.get('p')}, cutoff={m.get('seuil')}, noise={m.get('fond')} dB)")
                 if self._wake_log:
                     self._wake_log.on_wake(m)
+                    ha_mqtt.publish_wake(self._wake_log.satellite_id, m.get("p"))
             return
         await self.push_frame(frame, direction)
 

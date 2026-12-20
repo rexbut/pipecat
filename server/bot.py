@@ -36,8 +36,6 @@ from pipecat.frames.frames import (
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import IDLE_TIMEOUT_SECS, PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
-from pipecat.turns.user_start import MinWordsUserTurnStartStrategy
-from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.processors.aggregators.llm_response_universal import (
     LLMContextAggregatorPair,
     LLMUserAggregatorParams,
@@ -49,8 +47,11 @@ from pipecat.services.google.tts import GeminiTTSService
 from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import BaseTransport, TransportParams
 from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams
+from pipecat.turns.user_start import MinWordsUserTurnStartStrategy
+from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
+import ha_mqtt
 from date_tools import DATE_TOOLS
 from gemini_stt import LocalVADGeminiSTTService
 from improvements import IMPROVEMENT_INSTRUCTION, IMPROVEMENT_TOOLS, start_watcher
@@ -296,6 +297,11 @@ async def run_bot(
             # The LLM answers now: the satellite's ring shows it until the bot speaks
             await send_to_satellite({"satellite": "reflechit"})
 
+    control = (
+        SatelliteControl(satellite, send_to_satellite, satellite_id, wake_log, VoiceCheck(speech))
+        if satellite
+        else None
+    )
     worker = PipelineWorker(
         pipeline,
         params=PipelineParams(
@@ -304,11 +310,7 @@ async def run_bot(
         ),
         observers=[],
         idle_timeout_secs=None if satellite else IDLE_TIMEOUT_SECS,
-        app_resources=(
-            SatelliteControl(satellite, send_to_satellite, satellite_id, wake_log, VoiceCheck(speech))
-            if satellite
-            else None
-        ),
+        app_resources=control,
     )
 
     runner = WorkerRunner(handle_sigint=runner_args.handle_sigint)
@@ -316,6 +318,7 @@ async def run_bot(
     # Reminders and alarms ring on every connected satellite: a chime or a ringtone,
     # then the bot says the message
     stop_ringing = None
+    stop_ha = None
     if satellite:
 
         async def ring(reminder):
@@ -336,6 +339,14 @@ async def run_bot(
             )
 
         stop_ringing = register_satellite(ring)
+
+        # The satellite in Home Assistant (MQTT discovery): announcements, volume, wakes
+        async def announce(text: str):
+            await worker.queue_frames([TTSSpeakFrame(text)])
+
+        stop_ha = ha_mqtt.register(
+            satellite_id, announce, control.set_volume, lambda: control.volume
+        )
         start_watcher()  # announces the self-improvements' progress
 
     await runner.add_workers(worker)
@@ -360,6 +371,8 @@ async def run_bot(
         logger.info("Client disconnected")
         if stop_ringing:
             stop_ringing()
+        if stop_ha:
+            stop_ha()
         await runner.cancel()
 
     await runner.run()

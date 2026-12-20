@@ -5,6 +5,7 @@ description = "Voice AI bot built with Pipecat"
 # onnxruntime, a pipecat-ai dependency, has no Python 3.15 wheels yet.
 requires-python = ">=3.11,<3.15"
 dependencies = [
+    "aiomqtt>=2.3,<3",
     "google-genai>=2.9.0",
     "onnx-asr[hub]>=0.12,<1",
     "pipecat-ai[anthropic,cartesia,deepgram,google,mcp,openai,runner,silero,webrtc]>=1.12.0",
