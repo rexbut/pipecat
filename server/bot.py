@@ -69,6 +69,7 @@ from satellite_tools import (
     SatelliteEvents,
     satellite_instruction,
 )
+from wakes import WakeLog
 from web_search import rechercher_sur_internet
 
 load_dotenv(override=True)
@@ -250,13 +251,16 @@ async def run_bot(
         user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()),
     )
 
+    # Every wake of the satellite, kept to retrain the wake word (wakes.py)
+    wake_log = WakeLog(satellite_id) if satellite else None
+
     # Pipeline - assembled from reusable components
     pipeline = Pipeline(
         [
             transport.input(),
-            *([SatelliteEvents()] if satellite else []),
+            *([SatelliteEvents(wake_log)] if satellite else []),
             stt,
-            *([FreshConversation()] if satellite else []),
+            *([FreshConversation(wake_log=wake_log)] if satellite else []),
             user_aggregator,
             llm,
             tts,
@@ -277,7 +281,7 @@ async def run_bot(
         observers=[],
         idle_timeout_secs=None if satellite else IDLE_TIMEOUT_SECS,
         app_resources=(
-            SatelliteControl(satellite, send_to_satellite, satellite_id) if satellite else None
+            SatelliteControl(satellite, send_to_satellite, satellite_id, wake_log) if satellite else None
         ),
     )
 

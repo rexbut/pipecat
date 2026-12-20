@@ -27,6 +27,7 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.llm_service import FunctionCallParams
 
 from satellite_serializer import SatelliteFrameSerializer
+from wakes import WakeLog
 
 VOLUME_MAX = 10
 
@@ -99,7 +100,9 @@ SATELLITE_INSTRUCTION = (
     "« c'est bon, merci », « laisse tomber »), ou qu'il s'est réveillé par erreur et que ce "
     "qu'il entend ne t'est pas adressé, appelle arreter_ecoute sans rien dire : ni « d'accord », "
     "ni « je suis en veille » ; toute réponse parlée le ferait écouter de nouveau. Ne prononce "
-    "jamais son mot de réveil (« Hey » suivi de ton nom) : dis « le mot de réveil »."
+    "jamais son mot de réveil (« Hey » suivi de ton nom) : dis « le mot de réveil ». Si on te "
+    "dit que le satellite s'est réveillé ou déclenché tout seul, pour rien, appelle "
+    "signaler_faux_reveil puis dis seulement « C'est noté »."
 )
 
 
@@ -108,8 +111,13 @@ class SatelliteEvents(FrameProcessor):
 
     ``{"event": "stop"}``, sent when a touch key is pressed while an alarm or a
     reminder rings, interrupts the bot: the ringtone and the message stop.
-    ``{"event": "wake", "p": .., "fond": .., "seuil": ..}`` is logged at each wake word.
+    ``{"event": "wake", "p": .., "fond": .., "seuil": .., "pcm": ..}`` is logged at each
+    wake word and its sound saved in the wake log.
     """
+
+    def __init__(self, wake_log: WakeLog | None = None):
+        super().__init__()
+        self._wake_log = wake_log
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         """Interrupt on a stop event; pass every other frame on."""
@@ -123,6 +131,8 @@ class SatelliteEvents(FrameProcessor):
                 # probabilité du mot de réveil et bruit de fond au moment du réveil
                 m = frame.message
                 logger.info(f"Satellite: wake word (p={m.get('p')}, cutoff={m.get('seuil')}, noise={m.get('fond')} dB)")
+                if self._wake_log:
+                    self._wake_log.on_wake(m)
             return
         await self.push_frame(frame, direction)
 
@@ -141,9 +151,10 @@ class FreshConversation(FrameProcessor):
     satellite's own memory are untouched.
     """
 
-    def __init__(self, idle_s: float = FRESH_CONVERSATION_S):
+    def __init__(self, idle_s: float = FRESH_CONVERSATION_S, wake_log: WakeLog | None = None):
         super().__init__()
         self._idle_s = idle_s
+        self._wake_log = wake_log
         self._last = time.monotonic()
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
@@ -152,6 +163,8 @@ class FreshConversation(FrameProcessor):
         if isinstance(frame, BotStoppedSpeakingFrame):
             self._last = time.monotonic()
         elif isinstance(frame, TranscriptionFrame) and direction == FrameDirection.DOWNSTREAM:
+            if self._wake_log:
+                self._wake_log.on_transcription(frame.text)
             now = time.monotonic()
             if now - self._last > self._idle_s:
                 logger.info(f"Satellite: {now - self._last:.0f}s of silence, new conversation")
@@ -171,6 +184,7 @@ class SatelliteControl:
         serializer: SatelliteFrameSerializer,
         send: Callable[[dict], Awaitable[None]],
         satellite_id: str = "satellite",
+        wake_log: WakeLog | None = None,
     ):
         """Keep the session's serializer (last reported volume) and a way to message the satellite.
 
@@ -178,10 +192,12 @@ class SatelliteControl:
             serializer: The serializer of the satellite's connection.
             send: Coroutine that sends a JSON message to the satellite.
             satellite_id: The satellite's id, the key of its memory.
+            wake_log: Its wakes, labelled by the tools.
         """
         self._serializer = serializer
         self._send = send
         self.satellite_id = satellite_id
+        self.wake_log = wake_log
 
     def update_profile(self, change: Callable[[dict], None]) -> dict:
         """Apply ``change`` to this satellite's memory and save it; returns the new memory."""
@@ -279,9 +295,24 @@ async def arreter_ecoute(params: FunctionCallParams):
     control: SatelliteControl = params.app_resources
     await control.stop_listening()
     logger.info(f"Satellite {control.satellite_id}: back to standby")
+    if control.wake_log:
+        control.wake_log.mark("pas_pour_moi")
     await params.result_callback(
         {"veille": True}, properties=FunctionCallResultProperties(run_llm=False)
     )
 
 
-SATELLITE_TOOLS = [regler_volume, definir_piece, noter_sur_ce_satellite, arreter_ecoute]
+async def signaler_faux_reveil(params: FunctionCallParams):
+    """Note que le satellite vient de se réveiller pour rien (personne n'a dit le mot de réveil).
+
+    À utiliser quand l'utilisateur dit que le satellite s'est déclenché tout seul, sans
+    qu'on l'appelle : ce réveil servira d'exemple négatif au prochain entraînement du mot
+    de réveil. Remet aussi le satellite en veille.
+    """
+    control: SatelliteControl = params.app_resources
+    noted = bool(control.wake_log and control.wake_log.mark_false())
+    await control.stop_listening()
+    await params.result_callback({"note": noted, "veille": True})
+
+
+SATELLITE_TOOLS = [regler_volume, definir_piece, noter_sur_ce_satellite, arreter_ecoute, signaler_faux_reveil]
