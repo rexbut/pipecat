@@ -7,7 +7,7 @@ voice that just spoke to the satellite with the owner's voiceprint.
 - ``SpeechBuffer`` (a frame processor right after the transport input) keeps the last
   seconds of the satellite's sound, with the time of the last wake word.
 - ``VoiceCheck.check()`` takes the speech of the last few seconds (loud enough, since the
-  last wake), computes its embedding with the ReDimNet speaker model (ONNX) and its cosine
+  last wake, and a voice for ``voice_activity``), computes its embedding with the ReDimNet speaker model (ONNX) and its cosine
   similarity with the voiceprint. At or above the threshold, the action goes on.
 - ``guard()`` wraps a tool's handler: when the voice is not recognised the tool is not
   run and the model is told to ask the user to repeat the request himself; the check
@@ -36,6 +36,7 @@ from pipecat.frames.frames import Frame, InputAudioRawFrame, InputTransportMessa
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from speaker_features import features
+from voice_activity import voiced
 
 SPEAKER_DIR = Path(os.getenv("SPEAKER_DIR") or "/data/empreinte")
 MODEL_FILE = SPEAKER_DIR / "redimnet_m_vb2.onnx"
@@ -145,7 +146,8 @@ class VoiceCheck:
         """True when the recent speech is the owner's; else False and why."""
         if not await asyncio.to_thread(_Model.load):
             return False, "vérification de la voix indisponible"
-        speech = self.buffer.recent_speech()
+        # loud enough is not enough: a 3D printer scored 0.47 against the voiceprint
+        speech = await asyncio.to_thread(voiced, self.buffer.recent_speech())
         secs = len(speech) / SR
         if secs < MIN_SPEECH_S:
             logger.info(f"Voice check for {action}: only {secs:.1f}s of speech, refused")

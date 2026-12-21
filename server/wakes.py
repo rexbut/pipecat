@@ -63,7 +63,7 @@ class WakeLog:
         except (OSError, ValueError) as e:
             logger.warning(f"Wake file {path.name} not updated: {e}")
 
-    def on_wake(self, event: dict):
+    def on_wake(self, event: dict, voice: int = -1, accepted: bool = True):
         """Save the wake's sound and figures; the following transcriptions go with it."""
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         base = self.folder / f"{stamp}_{self.satellite_id}_p{event.get('p', 0):.2f}"
@@ -73,6 +73,8 @@ class WakeLog:
             "p": event.get("p"),
             "seuil": event.get("seuil"),
             "fond_db": event.get("fond"),
+            "voix": voice,  # 32 ms windows with a voice in the sound, -1 = not looked at
+            "accepte": accepted,  # False: nobody spoke, the satellite went back to sleep
             "transcriptions": [],
             "etiquette": None,
         }

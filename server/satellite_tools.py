@@ -8,6 +8,8 @@ it connects) in ``satellites.json`` on the data volume: the room it stands in an
 about it. The bot sets them with ``definir_piece`` and ``noter_sur_ce_satellite``.
 """
 
+import asyncio
+import base64
 import json
 import os
 import time
@@ -21,6 +23,7 @@ from pipecat.frames.frames import (
     FunctionCallResultProperties,
     InputTransportMessageFrame,
     LLMMessagesUpdateFrame,
+    OutputTransportMessageUrgentFrame,
     TranscriptionFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
@@ -28,6 +31,7 @@ from pipecat.services.llm_service import FunctionCallParams
 
 import ha_mqtt
 from satellite_serializer import SatelliteFrameSerializer
+from voice_activity import wake_has_voice
 from wakes import WakeLog
 
 VOLUME_MAX = 10
@@ -113,7 +117,9 @@ class SatelliteEvents(FrameProcessor):
     ``{"event": "stop"}``, sent when a touch key is pressed while an alarm or a
     reminder rings, interrupts the bot: the ringtone and the message stop.
     ``{"event": "wake", "p": .., "fond": .., "seuil": .., "pcm": ..}`` is logged at each
-    wake word and its sound saved in the wake log.
+    wake word and its sound saved in the wake log. When it carries ``"attend": true`` the
+    satellite waits for an answer before it chimes: ``{"satellite": "reveil_ok"}``, or
+    ``reveil_non`` when nobody spoke (noise), and it goes back to sleep silently.
     """
 
     def __init__(self, wake_log: WakeLog | None = None):
@@ -132,11 +138,27 @@ class SatelliteEvents(FrameProcessor):
                 # probabilité du mot de réveil et bruit de fond au moment du réveil
                 m = frame.message
                 logger.info(f"Satellite: wake word (p={m.get('p')}, cutoff={m.get('seuil')}, noise={m.get('fond')} dB)")
+                accepted, voice = await self._check_voice(m)
                 if self._wake_log:
-                    self._wake_log.on_wake(m)
+                    self._wake_log.on_wake(m, voice=voice, accepted=accepted)
+                if self._wake_log and accepted:
                     ha_mqtt.publish_wake(self._wake_log.satellite_id, m.get("p"))
             return
         await self.push_frame(frame, direction)
+
+    async def _check_voice(self, wake: dict) -> tuple[bool, int]:
+        """Look for a voice in the wake's sound and answer the satellite if it waits."""
+        if not wake.get("attend"):
+            return True, -1
+        try:
+            pcm = base64.b64decode(wake.get("pcm") or "")
+        except ValueError:
+            pcm = b""
+        accepted, voice = await asyncio.to_thread(wake_has_voice, pcm)
+        answer = "reveil_ok" if accepted else "reveil_non"
+        await self.push_frame(OutputTransportMessageUrgentFrame(message={"satellite": answer}))
+        logger.info(f"Satellite: {voice} windows with a voice -> {answer}")
+        return accepted, voice
 
 
 # Après ce silence, une nouvelle phrase ouvre une nouvelle conversation (contexte vidé) :
