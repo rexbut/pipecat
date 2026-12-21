@@ -31,6 +31,7 @@ from pipecat.services.llm_service import FunctionCallParams
 
 import ha_mqtt
 from satellite_serializer import SatelliteFrameSerializer
+from speaker_check import voice_allows
 from voice_activity import wake_has_voice
 from wakes import WakeLog
 
@@ -281,6 +282,8 @@ async def definir_piece(params: FunctionCallParams, piece: str):
     Args:
         piece: Le nom de la pièce, tel que la maison le connaît, par exemple "bureau".
     """
+    if not await voice_allows(params, "definir_piece"):
+        return
     control: SatelliteControl = params.app_resources
     control.update_profile(lambda p: p.update(piece=piece.strip()))
     logger.info(f"Satellite {control.satellite_id}: room set to {piece!r}")
@@ -299,6 +302,8 @@ async def noter_sur_ce_satellite(
         note: La note à retenir, courte.
         oublier: Le numéro de la note à oublier, tel qu'affiché dans tes instructions.
     """
+    if not await voice_allows(params, "noter_sur_ce_satellite"):
+        return
     control: SatelliteControl = params.app_resources
 
     def change(profile: dict):

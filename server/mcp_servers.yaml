@@ -18,6 +18,8 @@ servers:
   # Its path must be absolute: a relative one is read from the server's install folder.
   memory:
     transport: stdio
+    # Only the owner's voice adds or removes a memory; anyone may ask what is known
+    voice_check: ["^(create|add|delete)_"]
     command: ${MEMORY_MCP_COMMAND:-npx -y @modelcontextprotocol/server-memory}
     env:
       MEMORY_FILE_PATH: &memory_file ${MEMORY_FILE_PATH:-${BOT_DIR}/memory/memory.jsonl}
