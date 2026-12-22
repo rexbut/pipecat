@@ -247,6 +247,9 @@ class LocalVADGeminiSTTService(GeminiSTTService):
             self._replaced = ""
             if not frame.text:
                 return
+            # The first interim starts the turn, and that interruption empties the queues: a
+            # final right behind it (15 ms, 2026-12-22) was dropped and the sentence lost
+            frame.interruptible = False
         await super().push_frame(frame, direction)
 
     async def _receive_handler(self):

@@ -222,7 +222,9 @@ class FreshConversation(FrameProcessor):
             now = time.monotonic()
             if now - self._last > self._idle_s:
                 logger.info(f"Satellite: {now - self._last:.0f}s of silence, new conversation")
-                await self.push_frame(LLMMessagesUpdateFrame(messages=[], run_llm=False))
+                clear = LLMMessagesUpdateFrame(messages=[], run_llm=False)
+                clear.interruptible = False  # the turn starting now must not drop it
+                await self.push_frame(clear)
             self._last = now
         await self.push_frame(frame, direction)
 
