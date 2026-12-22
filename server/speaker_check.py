@@ -46,6 +46,7 @@ SR = 16000
 KEEP_S = 30.0          # sound kept
 WINDOW_S = 20.0        # speech looked at before a sensitive action
 MIN_SPEECH_S = 0.8     # below this, too little voice to tell
+MIN_ECHO_SPEECH_S = 0.4  # same, to tell the owner from the bot's echo (turn_start.py)
 SPEECH_MARGIN_DB = 8.0  # a chunk is speech when this far above the noise floor
 MAX_GATE_DB = -38.0
 
@@ -101,6 +102,12 @@ class SpeechBuffer(FrameProcessor):
         return np.frombuffer(b"".join(parts), dtype=np.int16).astype(np.float32) / 32768
 
 
+    def since(self, start: float) -> np.ndarray:
+        """All the sound since ``start`` (``time.monotonic()``), as float samples."""
+        pcm = b"".join(p for t, p, _ in self._chunks if t >= start)
+        return np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768
+
+
 class _Model:
     """The speaker model and the voiceprint, loaded once."""
 
@@ -141,6 +148,21 @@ class VoiceCheck:
 
     def __init__(self, buffer: SpeechBuffer):
         self.buffer = buffer
+
+    async def score_since(self, start: float) -> tuple[float | None, float]:
+        """(similarity with the owner, seconds of voice) of the sound since ``start``.
+
+        None when it can't tell: no model, or less than ``MIN_ECHO_SPEECH_S`` of voice.
+        """
+
+        def score() -> tuple[float | None, float]:
+            if not _Model.load():
+                return None, 0.0
+            speech = voiced(self.buffer.since(start))
+            secs = len(speech) / SR
+            return (_Model.score(speech) if secs >= MIN_ECHO_SPEECH_S else None), secs
+
+        return await asyncio.to_thread(score)
 
     async def check(self, action: str) -> tuple[bool, str]:
         """True when the recent speech is the owner's; else False and why."""

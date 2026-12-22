@@ -267,6 +267,10 @@ async def run_bot(
 
     context = LLMContext(tools=tools)
     spoken = SpokenText() if satellite else None
+    # Recent sound, to know the owner's voice: before sensitive tools (speaker_check.py) and
+    # when someone seems to talk over the bot (turn_start.py)
+    speech = SpeechBuffer() if satellite else None
+    voice = VoiceCheck(speech) if speech else None
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(
@@ -274,7 +278,7 @@ async def run_bot(
             # The satellite's mics stay open while the bot speaks, and it hears itself: a turn
             # starts on words that are not the bot's own (turn_start.py)
             user_turn_strategies=(
-                UserTurnStrategies(start=[SatelliteTurnStart(spoken)])
+                UserTurnStrategies(start=[SatelliteTurnStart(spoken, voice=voice)])
                 if spoken
                 else None
             ),
@@ -283,8 +287,6 @@ async def run_bot(
 
     # Every wake of the satellite, kept to retrain the wake word (wakes.py)
     wake_log = WakeLog(satellite_id) if satellite else None
-    # Recent sound, for the voice check before sensitive tools (speaker_check.py)
-    speech = SpeechBuffer() if satellite else None
     events = SatelliteEvents(wake_log) if satellite else None
 
     # Pipeline - assembled from reusable components
@@ -326,7 +328,7 @@ async def run_bot(
             await send_to_satellite({"satellite": "reflechit"})
 
     control = (
-        SatelliteControl(satellite, send_to_satellite, satellite_id, wake_log, VoiceCheck(speech))
+        SatelliteControl(satellite, send_to_satellite, satellite_id, wake_log, voice)
         if satellite
         else None
     )
