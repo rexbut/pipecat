@@ -25,6 +25,8 @@ from pipecat.frames.frames import (
     LLMMessagesUpdateFrame,
     OutputTransportMessageUrgentFrame,
     TranscriptionFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.services.llm_service import FunctionCallParams
@@ -112,6 +114,10 @@ SATELLITE_INSTRUCTION = (
 )
 
 
+# After a refused wake, the bit of noise already sent must not reopen the listening
+REFUSED_QUIET_S = 2.0
+
+
 class SatelliteEvents(FrameProcessor):
     """Acts on the satellite's events, right after the transport input.
 
@@ -126,10 +132,19 @@ class SatelliteEvents(FrameProcessor):
     def __init__(self, wake_log: WakeLog | None = None):
         super().__init__()
         self._wake_log = wake_log
+        self.turn_open = False  # the user is talking (set by the turn events, bot.py)
+        self._refused_at = 0.0
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         """Interrupt on a stop event; pass every other frame on."""
         await super().process_frame(frame, direction)
+        # The voice detection holds the satellite's listening from the first syllables, and
+        # lets go when nobody took the floor (noise): the satellite does not judge by level
+        if isinstance(frame, VADUserStartedSpeakingFrame):
+            if time.monotonic() - self._refused_at > REFUSED_QUIET_S:
+                await self._tell_satellite("ecoute")
+        elif isinstance(frame, VADUserStoppedSpeakingFrame) and not self.turn_open:
+            await self._tell_satellite("fin_ecoute")
         if isinstance(frame, InputTransportMessageFrame) and isinstance(frame.message, dict):
             event = frame.message.get("event")
             if event == "stop":
@@ -147,6 +162,9 @@ class SatelliteEvents(FrameProcessor):
             return
         await self.push_frame(frame, direction)
 
+    async def _tell_satellite(self, what: str):
+        await self.push_frame(OutputTransportMessageUrgentFrame(message={"satellite": what}))
+
     async def _check_voice(self, wake: dict) -> tuple[bool, int]:
         """Look for a voice in the wake's sound and answer the satellite if it waits."""
         if not wake.get("attend"):
@@ -157,7 +175,9 @@ class SatelliteEvents(FrameProcessor):
             pcm = b""
         accepted, voice = await asyncio.to_thread(wake_has_voice, pcm)
         answer = "reveil_ok" if accepted else "reveil_non"
-        await self.push_frame(OutputTransportMessageUrgentFrame(message={"satellite": answer}))
+        if not accepted:
+            self._refused_at = time.monotonic()
+        await self._tell_satellite(answer)
         logger.info(f"Satellite: {voice} windows with a voice -> {answer}")
         return accepted, voice
 

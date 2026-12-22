@@ -59,8 +59,8 @@ import yaml
 from loguru import logger
 from mcp import StdioServerParameters
 from mcp.client.session_group import SseServerParameters, StreamableHttpParameters
-from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from mcp.client.streamable_http import streamable_http_client
+from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.services import mcp_service
 from pipecat.services.mcp_service import MCPClient, ServerParameters
 

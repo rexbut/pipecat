@@ -47,7 +47,6 @@ from pipecat.services.google.tts import GeminiTTSService
 from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import BaseTransport, TransportParams
 from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams
-from pipecat.turns.user_start import MinWordsUserTurnStartStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
@@ -73,6 +72,7 @@ from satellite_tools import (
     satellite_instruction,
 )
 from speaker_check import SpeechBuffer, VoiceCheck
+from turn_start import SatelliteTurnStart, SpokenText
 from wakes import WakeLog
 from web_search import rechercher_sur_internet
 
@@ -252,15 +252,16 @@ async def run_bot(
     )
 
     context = LLMContext(tools=tools)
+    spoken = SpokenText() if satellite else None
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(
             vad_analyzer=SileroVADAnalyzer(),
-            # The satellite's mics stay open while the bot speaks, and the remains of its own
-            # voice make the VAD fire: a turn starts on a recognised word (its echo gives none)
+            # The satellite's mics stay open while the bot speaks, and it hears itself: a turn
+            # starts on words that are not the bot's own (turn_start.py)
             user_turn_strategies=(
-                UserTurnStrategies(start=[MinWordsUserTurnStartStrategy(min_words=1)])
-                if satellite
+                UserTurnStrategies(start=[SatelliteTurnStart(spoken)])
+                if spoken
                 else None
             ),
         ),
@@ -270,16 +271,18 @@ async def run_bot(
     wake_log = WakeLog(satellite_id) if satellite else None
     # Recent sound, for the voice check before sensitive tools (speaker_check.py)
     speech = SpeechBuffer() if satellite else None
+    events = SatelliteEvents(wake_log) if satellite else None
 
     # Pipeline - assembled from reusable components
     pipeline = Pipeline(
         [
             transport.input(),
-            *([speech, SatelliteEvents(wake_log)] if satellite else []),
+            *([speech, events] if satellite else []),
             stt,
             *([FreshConversation(wake_log=wake_log)] if satellite else []),
             user_aggregator,
             llm,
+            *([spoken] if spoken else []),
             tts,
             transport.output(),
             assistant_aggregator,
@@ -295,10 +298,12 @@ async def run_bot(
         # while the user talks; the satellite's own level threshold only opens the listening
         @user_aggregator.event_handler("on_user_turn_started")
         async def on_user_turn_started(aggregator, strategy):
+            events.turn_open = True
             await send_to_satellite({"satellite": "ecoute"})
 
         @user_aggregator.event_handler("on_user_turn_stopped")
         async def on_user_turn_stopped(aggregator, strategy, message):
+            events.turn_open = False
             await send_to_satellite({"satellite": "fin_ecoute"})
 
         @user_aggregator.event_handler("on_user_turn_message_added")

@@ -11,6 +11,10 @@ utterance, framed by ``activity_start`` / ``activity_end``. A short pre-roll buf
 time the VAD needs to notice speech, so the first syllables are not lost. The Live session is
 opened on the first utterance and closed after 30 s without speech, so a client that stays
 connected without speaking uses no Gemini session either.
+
+A final transcript can get lost (12 of 31 sentences with ``gemini-transcribe-live-1`` on
+2026-12-22, none with ``gemini-3.5-transcribe-live``); the bot then waited 5 s and dropped the
+sentence. After ``FINAL_WAIT_SECS`` the last interim transcript is used in its place.
 """
 
 import asyncio
@@ -24,7 +28,13 @@ from google.genai.types import (
     RealtimeInputConfig,
 )
 from loguru import logger
-from pipecat.frames.frames import Frame, VADUserStartedSpeakingFrame, VADUserStoppedSpeakingFrame
+from pipecat.frames.frames import (
+    Frame,
+    InterimTranscriptionFrame,
+    TranscriptionFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
+)
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessorSetup
 from pipecat.services.google.gemini_live.stt import MAX_CONSECUTIVE_FAILURES, GeminiSTTService
 from pipecat.services.stt_service import STTService
@@ -38,6 +48,8 @@ TAIL_SECS = 0.0
 # Close the Live session after this long without speech; the next utterance reopens it (~0.3 s).
 # Gemini itself aborts a session left without audio after 45 to 90 s.
 IDLE_DISCONNECT_SECS = 30.0
+# Finals come 0.1 to 0.35 s after the end of the activity; later than this, it is lost.
+FINAL_WAIT_SECS = 1.0
 
 
 class LocalVADGeminiSTTService(GeminiSTTService):
@@ -72,6 +84,9 @@ class LocalVADGeminiSTTService(GeminiSTTService):
         self._last_speech = time.monotonic()
         self._connection_lock = asyncio.Lock()
         self._idle_task: asyncio.Task | None = None
+        self._interim: InterimTranscriptionFrame | None = None  # last one of this utterance
+        self._final_task: asyncio.Task | None = None
+        self._replaced = ""  # interim used as a final: a late final repeats it
 
     async def setup(self, setup: FrameProcessorSetup):
         """Set up without opening the Live session: the first utterance opens it."""
@@ -83,6 +98,7 @@ class LocalVADGeminiSTTService(GeminiSTTService):
         if self._idle_task:
             await self.cancel_task(self._idle_task)
             self._idle_task = None
+        await self._stop_waiting()
         await super().cleanup()
 
     def _build_live_config(self) -> LiveConnectConfig:
@@ -139,6 +155,10 @@ class LocalVADGeminiSTTService(GeminiSTTService):
         if self._active:
             return  # speech resumed during the tail: same activity
         self._active = True
+        # A final still missing now comes with this utterance's
+        await self._stop_waiting()
+        self._interim = None
+        self._replaced = ""
         async with self._connection_lock:
             if not self._receive_task:
                 self._opening = True
@@ -182,10 +202,52 @@ class LocalVADGeminiSTTService(GeminiSTTService):
             return
         try:
             await self._session.send_realtime_input(activity_end={})
+            await self._stop_waiting()
+            self._final_task = self.create_task(self._wait_for_final(), name="gemini-final")
         except Exception as e:
             logger.warning(f"{self}: activity end failed, reconnecting: {e}")
             self._session = None
             await self._request_reconnect()
+
+    async def _stop_waiting(self):
+        task, self._final_task = self._final_task, None
+        if task and task is not asyncio.current_task():
+            await self.cancel_task(task)
+
+    async def _wait_for_final(self):
+        """Use the last interim transcript when the final one does not come."""
+        await asyncio.sleep(FINAL_WAIT_SECS)
+        self._final_task = None
+        interim, self._interim = self._interim, None
+        if interim is None or not interim.text.strip():
+            return
+        logger.warning(f"{self}: no final transcript, using the interim one: {interim.text!r}")
+        self._replaced = interim.text.strip()
+        await super().push_frame(
+            TranscriptionFrame(
+                self._replaced,
+                interim.user_id,
+                interim.timestamp,
+                interim.language,
+                result=interim.result,
+                finalized=True,
+            )
+        )
+        await self.stop_processing_metrics()
+
+    async def push_frame(self, frame: Frame, direction: FrameDirection = FrameDirection.DOWNSTREAM):
+        """Follow the transcripts on their way out (see _wait_for_final)."""
+        if isinstance(frame, InterimTranscriptionFrame):
+            self._interim = frame
+        elif isinstance(frame, TranscriptionFrame):
+            await self._stop_waiting()
+            self._interim = None
+            if self._replaced and frame.text.strip().startswith(self._replaced):
+                frame.text = frame.text.strip()[len(self._replaced) :].strip()
+            self._replaced = ""
+            if not frame.text:
+                return
+        await super().push_frame(frame, direction)
 
     async def _receive_handler(self):
         """Pipecat's receive loop, except that a session closed while idle stays closed.
