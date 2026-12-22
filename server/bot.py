@@ -244,7 +244,8 @@ async def run_bot(
         api_key=os.getenv("ANTHROPIC_API_KEY"),
         settings=AnthropicLLMService.Settings(
             model=os.getenv("ANTHROPIC_MODEL") or "claude-haiku-5-5",
-            max_tokens=512,
+            # thinking counts too: at 512, 2 of 80 odd sentences spent it all and got no answer
+            max_tokens=2048,
             effort="low",
             # Claude refuses a history that changed before one of its thinking blocks, and then
             # every later question fails: drop those blocks instead of going silent

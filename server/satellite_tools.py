@@ -111,6 +111,15 @@ SATELLITE_INSTRUCTION = (
     "jamais son mot de réveil (« Hey » suivi de ton nom) : dis « le mot de réveil ». Si on te "
     "dit que le satellite s'est réveillé ou déclenché tout seul, pour rien, appelle "
     "signaler_faux_reveil puis dis seulement « C'est noté »."
+    " Ce que tu lis est une transcription de la voix, parfois fausse. Si une phrase n'a pas de "
+    "sens, est coupée, ou n'est ni une question, ni une demande, ni une suite de la conversation "
+    "(« Good morning à tous », « travail travail », « la relation »), n'y réponds pas et ne "
+    "devine pas : dis seulement « Je n'ai pas bien compris, tu peux répéter ? ». Si la phrase "
+    "suivante n'a pas de sens non plus, appelle arreter_ecoute sans rien dire. Un simple "
+    "bonjour ou une réponse courte à ta question sont normaux ; un merci seul termine la "
+    "conversation : appelle arreter_ecoute. Quand on te demande "
+    "ce qu'est une entreprise, une marque ou une personne, c'est une nouvelle question, sans "
+    "lien avec la réponse d'avant : cherche sur internet."
 )
 
 
