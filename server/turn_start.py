@@ -10,8 +10,8 @@ of it: the bot used to cut itself short. ``SatelliteTurnStart`` starts a turn:
   sometimes transcribed as a sentence nobody said (« Comment vas-tu ? » during a recipe,
   2026-12-22). Someone else can still interrupt with a stop word;
 - while it speaks, as soon as the owner's voice is recognised, before any text: words said
-  over the bot come out wrong or not at all, so the sooner it is quiet the better (« Tu
-  connais l'entreprise Dropcontact ? » over the weather was lost, 2026-12-22).
+  over the bot come out wrong or not at all, so the sooner it is quiet the better (a
+  company's name, asked during the weather, was lost, 2026-12-22).
 
 ``SpokenText``, between the LLM and the TTS, remembers what the bot is saying.
 """
