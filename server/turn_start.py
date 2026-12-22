@@ -32,7 +32,7 @@ from pipecat.turns.user_start import MinWordsUserTurnStartStrategy
 ECHO_S = 1.5  # the echo's transcript can arrive this long after the bot stops
 REMEMBER_S = 60.0
 # said alone, these are enough to interrupt
-STOP_WORDS = {"stop", "arrete", "attends", "attend", "chut", "silence", "claude"}
+STOP_WORDS = {"stop", "arrete", "attends", "attend", "chut", "silence", "jarvis"}
 
 
 def words(text: str) -> list[str]:

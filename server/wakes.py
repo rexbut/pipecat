@@ -1,6 +1,6 @@
 """Every wake of the satellite, kept to retrain the wake word on real false wakes.
 
-At each « Hey Claude » the satellite sends the last 2 s of microphone sound with its
+At each « Hey Jarvis » the satellite sends the last 2 s of microphone sound with its
 wake event (``"pcm"``: 16 kHz mono 16-bit, base64). Each wake is saved in
 ``reveils/`` on the data volume as a WAV and a JSON file, with what followed:
 
@@ -117,7 +117,7 @@ class WakeLog:
         """Label as "faux" the wake the user reports as a false one.
 
         The user reports it while the false wake is still listening (« tu t'es déclenché
-        pour rien », with no « Hey Claude »): the last wake is the false one. A wake just
+        pour rien », with no « Hey Jarvis »): the last wake is the false one. A wake just
         before it in which nobody spoke is a false one too (two in a row).
         """
         if self._previous and time.monotonic() - self._previous[1] < PREVIOUS_SILENT_S:

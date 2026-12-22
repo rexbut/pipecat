@@ -1,6 +1,6 @@
 """Voice check before sensitive actions: is it the owner of the house who asks?
 
-A TV, a radio or a video can say « Hey Claude, lis-moi mes mails »: the sensitive tools
+A TV, a radio or a video can say « Hey Jarvis, lis-moi mes mails »: the sensitive tools
 (mail, calendar changes, stock changes, what the assistant remembers...) first compare the
 voice that just spoke to the satellite with the owner's voiceprint.
 

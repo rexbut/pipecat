@@ -178,7 +178,7 @@ def home_location_instruction() -> str:
 
 
 BASE_INSTRUCTION = (
-    "Tu es un assistant vocal domestique. Tes réponses sont lues à voix haute : "
+    "Tu t'appelles Jarvis, tu es l'assistant vocal de la maison. Tes réponses sont lues à voix haute : "
     "réponds en français, sans listes, sans emojis ni mise en forme qui ne peut "
     "pas être prononcée. Sois très bref : une seule phrase courte par défaut, "
     "moins de vingt mots, deux phrases au maximum si on te demande d'expliquer. "
@@ -245,6 +245,20 @@ async def run_bot(
         settings=AnthropicLLMService.Settings(
             model=os.getenv("ANTHROPIC_MODEL") or "claude-haiku-5-5",
             max_tokens=512,
+            effort="low",
+            # Claude refuses a history that changed before one of its thinking blocks, and then
+            # every later question fails: drop those blocks instead of going silent
+            extra={
+                # as a header: Pipecat overwrites "betas" when it streams
+                "extra_headers": {
+                    "anthropic-beta": "interleaved-thinking-2025-05-14,"
+                    "thinking-binding-controls-2026-08-01"
+                },
+                "thinking": {
+                    "type": "adaptive",
+                    "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+                },
+            },
             system_instruction=system_instruction(
                 mcp_servers, satellite_id=satellite_id if satellite else None
             ),

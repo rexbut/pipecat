@@ -83,8 +83,10 @@ async def rechercher_sur_internet(params: FunctionCallParams, question: str):
         question: La question complète et autonome à rechercher, en français, avec le
             lieu et la date si c'est pertinent (par exemple "météo à Lyon demain").
     """
-    # A search takes a few seconds: say so at once, whatever the LLM wrote before the call
-    await params.llm.push_frame(TTSSpeakFrame("Je regarde."))
+    # A search takes a few seconds: say so at once, whatever the LLM wrote before the call.
+    # Never in the context: it landed after the search result, so the LLM thought it had
+    # answered, and its next requests were refused (2026-12-22)
+    await params.llm.push_frame(TTSSpeakFrame("Je regarde.", append_to_context=False))
     try:
         answer = await search_web(question)
     except (APIStatusError, APIConnectionError) as e:

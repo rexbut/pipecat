@@ -5,7 +5,7 @@ Each connected satellite appears in Home Assistant as a device with:
 - ``notify.<name>_annonce``: the text sent to it is said by the satellite (e.g. from an
   automation: « l'impression est terminée »);
 - ``number.<name>_volume``: its volume, 0 to 10, read and set;
-- ``event.<name>_mot_de_reveil``: fired at each wake word (``hey_claude``), with its
+- ``event.<name>_mot_de_reveil``: fired at each wake word (``hey_jarvis``), with its
   probability.
 
 The bot connects to the broker only when ``MQTT_PASSWORD`` is set (Secret created by
@@ -102,7 +102,7 @@ def _discovery(sid: str) -> list[tuple[str, dict]]:
                 "name": "Mot de réveil",
                 "unique_id": f"{node}_reveil",
                 "state_topic": f"{BASE}/{sid}/reveil",
-                "event_types": ["hey_claude"],
+                "event_types": ["hey_jarvis"],
                 "icon": "mdi:microphone-message",
             },
         ),
@@ -233,5 +233,5 @@ def register(
 def publish_wake(satellite_id: str, probability: float | None):
     """Fire the satellite's wake word event in Home Assistant."""
     if satellite_id in _satellites:
-        payload = {"event_type": "hey_claude", "probabilite": probability}
+        payload = {"event_type": "hey_jarvis", "probabilite": probability}
         asyncio.create_task(_publish(f"{BASE}/{satellite_id}/reveil", payload))

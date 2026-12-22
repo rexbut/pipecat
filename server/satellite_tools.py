@@ -104,7 +104,7 @@ SATELLITE_INSTRUCTION = (
     "maison, avec des micros, un anneau de lumières et deux touches de volume. Quand on te "
     "demande de parler plus fort ou moins fort, ou de changer le volume, utilise l'outil "
     "regler_volume (de 0 à 10), puis confirme en quelques mots. Il t'écoute après « Hey "
-    "Claude » ; quand on te dit d'arrêter de l'écouter (« stop », « arrête de m'écouter », "
+    "Jarvis » ; quand on te dit d'arrêter de l'écouter (« stop », « arrête de m'écouter », "
     "« c'est bon, merci », « laisse tomber »), ou qu'il s'est réveillé par erreur et que ce "
     "qu'il entend ne t'est pas adressé, appelle arreter_ecoute sans rien dire : ni « d'accord », "
     "ni « je suis en veille » ; toute réponse parlée le ferait écouter de nouveau. Ne prononce "
@@ -338,7 +338,7 @@ async def noter_sur_ce_satellite(
 
 
 async def arreter_ecoute(params: FunctionCallParams):
-    """Remet le satellite en veille : il arrête de t'écouter jusqu'au prochain « Hey Claude ».
+    """Remet le satellite en veille : il arrête de t'écouter jusqu'au prochain « Hey Jarvis ».
 
     À utiliser quand on te demande d'arrêter d'écouter, ou quand le satellite s'est
     réveillé par erreur (ce qu'il entend ne t'est pas adressé).
